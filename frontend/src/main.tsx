@@ -223,16 +223,27 @@ function App() {
   const [progress, setProgress] = useState("");
   const [skipped, skip] = useState<NodeRow[]>([]);
   const [catalog, catalogSet] = useState<Record<string, NodeRow[]>>({});
-  async function openCatalog(item: Source) {
-    if (!api || !item.count) return;
-    try {
-      const data = await api.read(item.name);
-      if (!data.nodes) throw Error();
-      catalogSet((prev) => ({ ...prev, [item.name]: data.nodes }));
-    } catch {
-      setSourceError(true);
+  useEffect(() => {
+    let cancelled = false;
+    async function readAll() {
+      if (!api) return;
+      for (const item of saved) {
+        if (cancelled) return;
+        try {
+          const data = await api.read(item.name);
+          if (!data.nodes) throw Error();
+          if (!cancelled)
+            catalogSet((prev) => ({ ...prev, [item.name]: data.nodes }));
+        } catch {
+          if (!cancelled) setSourceError(true);
+        }
+      }
     }
-  }
+    void readAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [saved]);
   async function changeKeys(field?: HTMLTextAreaElement, id?: string) {
     if (!api || busy) return;
     if (
@@ -255,9 +266,8 @@ function App() {
       if (field) field.value = "";
       const { sources } = await api.list();
       setSaved(sources);
-      const manualItem = sources.find((s) => s.manual);
-      if (manualItem) await openCatalog(manualItem);
-      else catalogSet((prev) => ({ ...prev, [MANUAL]: [] }));
+      if (!sources.some((item) => item.manual))
+        catalogSet((prev) => ({ ...prev, [MANUAL]: [] }));
       if (append === MANUAL) cancel();
     } catch {
       setSourceError(true);
@@ -379,6 +389,7 @@ function App() {
             new Date().toLocaleTimeString(),
         );
       } else notify("");
+      problem(false);
       skip([]);
       catalogSet((prev) => ({ ...prev, [source]: result.nodes }));
       setAppend(savedName);
@@ -489,7 +500,25 @@ function App() {
       show(true);
     } else select(id);
   }
-  const rows = imported ?? data.nodes;
+  const combined = new Map(data.nodes.map((n) => [n.id, n]));
+  const origins = new Map<string, string[]>();
+  if (!imported)
+    for (const item of saved) {
+      for (const node of catalog[item.name] ?? []) {
+        const names = origins.get(node.id) ?? [];
+        names.push(item.name);
+        origins.set(node.id, names);
+        const current = combined.get(node.id) ?? { ...node, enabled: false };
+        combined.set(node.id, { ...current, source: names.join(", ") });
+      }
+    }
+  const rows = imported ?? [...combined.values()];
+  const sourceLabel = (value: string) =>
+    value
+      .split(", ")
+      .map((v) => (v === MANUAL ? t("Вручную", "Manual") : v))
+      .join(", ");
+
   const enabled = (n: NodeRow) => changes[n.id] ?? n.enabled;
   const group = rows.filter(enabled);
   const old = new Set(data.nodes.filter((n) => n.enabled).map((n) => n.id)),
@@ -551,6 +580,7 @@ function App() {
     status("");
   }
   function cancel() {
+    problem(false);
     edit({});
     select("");
     skip([]);
@@ -605,13 +635,7 @@ function App() {
   const blocks = api && (
     <div className="catalog">
       {[...saved.filter((item) => !item.manual), manualItem].map((item) => (
-        <details
-          key={item.name}
-          className="collection"
-          onToggle={(e) => {
-            if (e.currentTarget.open) void openCatalog(item);
-          }}
-        >
+        <details key={item.name} className="collection">
           <summary>
             {item.manual ? manualTitle : item.name}
             <small>{item.count}</small>
@@ -735,7 +759,7 @@ function App() {
       {options(key).map((v) => (
         <option key={v} value={v}>
           {key === "region" ? flag(v) : null}{" "}
-          {key === "transport" ? v.toUpperCase() : v}
+          {key === "transport" ? v.toUpperCase() : sourceLabel(v)}
         </option>
       ))}
     </select>
@@ -821,8 +845,8 @@ function App() {
         {trialError && !preview && (
           <aside role="alert">
             {t(
-              "Действие не удалось. Обновите список и проверьте соединение.",
-              "Action failed. Refresh the list and check connectivity.",
+              "Проверьте соединение и обновите группу Podkop. После перезапуска дождитесь готовности движка перед подтверждением.",
+              "Check connectivity and reload the Podkop group. Wait for the engine to restart before confirming.",
             )}
           </aside>
         )}
@@ -942,12 +966,12 @@ function App() {
                 disabled={busy}
                 aria-label={
                   append
-                    ? t("К группе Podkop", "Back to Podkop")
+                    ? t("Ко всем серверам", "All servers")
                     : t("Обновить группу Podkop", "Reload Podkop group")
                 }
               >
                 {append ? (
-                  t("К группе Podkop", "Back to Podkop")
+                  t("Ко всем серверам", "All servers")
                 ) : (
                   <>
                     <RefreshCw />
@@ -1020,9 +1044,7 @@ function App() {
                     <b>{n.name}</b>
                     {(manual || data.active) === n.id && <Check />}
                   </button>
-                  <span className="source">
-                    {n.source === MANUAL ? "VLESS" : n.source}
-                  </span>
+                  <span className="source">{sourceLabel(n.source)}</span>
                   <span className="proto">
                     {n.protocol} <small>{n.transport.toUpperCase()}</small>
                   </span>
@@ -1035,7 +1057,7 @@ function App() {
                           : ""
                     }
                   >
-                    {runtime ? (
+                    {runtime && old.has(n.id) ? (
                       <button
                         type="button"
                         className="probe"
@@ -1059,12 +1081,32 @@ function App() {
                     checked={enabled(n)}
                     disabled={
                       busy ||
-                      (!demo && !imported) ||
+                      (!demo &&
+                        !imported &&
+                        (old.has(n.id) || !active || !origins.has(n.id))) ||
                       !!trial ||
                       (!!append && old.has(n.id)) ||
-                      (!!n.reason && !(append && n.reason === "unverified"))
+                      (!!n.reason &&
+                        !(
+                          (append || origins.has(n.id)) &&
+                          n.reason === "unverified"
+                        ))
                     }
                     onChange={(e) => {
+                      if (!imported && origins.has(n.id)) {
+                        const name = origins.get(n.id)![0];
+                        setAppend(name);
+                        record(
+                          rows
+                            .filter((row) =>
+                              origins.get(row.id)?.includes(name),
+                            )
+                            .map((row) => ({ ...row, source: name })),
+                        );
+                        reset();
+                        void prepare([n], name);
+                        return;
+                      }
                       edit({ ...changes, [n.id]: e.target.checked });
                       if (n.id === manual) select("");
                     }}
@@ -1326,6 +1368,10 @@ function App() {
                   </details>
                 )}
                 <p>
+                  {t(
+                    "Задержки маски фрагментации из ссылок finalmask движок не применяет. ",
+                    "The engine ignores fragment mask delays in finalmask links. ",
+                  )}
                   {t(
                     "Существующие узлы останутся. Podkop перезапустит соединения. Через 90 секунд без подтверждения восстановится предыдущая конфигурация.",
                     "Existing nodes stay. Podkop will reload connections. Confirm within 90 seconds to keep the new configuration.",

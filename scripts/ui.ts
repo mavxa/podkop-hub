@@ -57,7 +57,12 @@ try {
           revision: "test",
         }),
         hubSources: {
-          list: async () => ({ sources: [source] }),
+          list: async () => ({
+            sources: [
+              source,
+              { ...source, name: "@manual", count: 7, manual: true },
+            ],
+          }),
           validate: async (_name: string, ids: string) => {
             const batch = ids.split(",");
             if (batch.length > 8 || batch.includes("a")) throw Error();
@@ -65,17 +70,32 @@ try {
             return { accepted: batch.length - skipped.length, skipped };
           },
           refresh: async () => (++calls === 1 ? source : { error: "offline" }),
-          read: async () => ({
-            nodes: Array.from({ length: 153 }, (_, i) =>
-              i ? { ...node, id: String(i), name: "Test " + i } : node,
-            ),
-          }),
+          read: async (name: string) =>
+            name === "@manual"
+              ? {
+                  nodes: Array.from({ length: 7 }, (_, i) => ({
+                    ...node,
+                    id: i ? "custom" + i : "a",
+                    name: "Custom " + i,
+                  })),
+                }
+              : {
+                  nodes: Array.from({ length: 153 }, (_, i) =>
+                    i ? { ...node, id: String(i), name: "Test " + i } : node,
+                  ),
+                },
         },
       });
     });
     await page.reload();
-    await page.getByText("Live", { exact: true }).waitFor();
-    assert.equal(await switches.count(), 1);
+    await page.locator(".row").getByText("Live", { exact: true }).waitFor();
+    await page.locator(".row").getByText("Custom 6", { exact: true }).waitFor();
+    assert.equal(await switches.count(), 159);
+    assert.equal(await page.locator("input:checked").count(), 1);
+    await page.getByRole("switch", { name: "URLTest Custom 6" }).click();
+    await page.getByText("Применить +1", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByText("Отменить", { exact: true }).click();
     const update = page.getByRole("button", {
       name: "Обновить подписку",
       exact: true,
@@ -89,7 +109,9 @@ try {
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     );
-    await page.getByText("Добавить все", { exact: true }).click();
+    await page
+      .getByRole("button", { name: "Добавить все", exact: true })
+      .click();
     await page.getByText("Пропущено · 1").waitFor();
     assert(await page.getByText("Применить +151").isEnabled());
     await page.keyboard.press("Escape");
@@ -98,14 +120,16 @@ try {
     await page.getByRole("alert").waitFor();
     assert.equal(await switches.count(), 153);
     page.once("dialog", (d) => d.accept());
-    await page.getByText("К группе Podkop", { exact: true }).click();
-    assert.equal(await switches.count(), 1);
+    await page.getByText("Ко всем серверам", { exact: true }).click();
+    assert.equal(await switches.count(), 159);
     const keys = page.locator("summary").filter({ hasText: "Ручные VLESS" });
     await keys.click();
     await page.getByLabel("VLESS", { exact: true }).waitFor();
     await keys.click();
     await page.locator("summary").filter({ hasText: "Primary" }).click();
-    await page.getByText("Добавить все", { exact: true }).click();
+    await page
+      .getByRole("button", { name: "Добавить все", exact: true })
+      .click();
     await page.getByText("Применить +151").waitFor();
     await page.close();
     console.log(width, "ok");
