@@ -1,0 +1,298 @@
+use crate::{Result, V, json, live, profiles, selector, sources};
+use std::{
+    collections::HashSet,
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+const FILE: &str = "/etc/config/podkop";
+const ROOT: &str = "/etc/podkop-hub";
+const PENDING: &str = "/etc/podkop-hub/.pending";
+const BACKUP: &str = "/etc/podkop-hub/.previous";
+const STAGE: &str = "/etc/podkop-hub/podkop";
+fn save(path: &str, bytes: &[u8]) -> Result<()> {
+    let tmp = format!("{path}.new");
+    let mut f = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|_| "storage")?;
+    f.write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .and_then(|_| fs::rename(tmp, path))
+        .map_err(|_| "storage")
+}
+fn no_changes() -> Result<()> {
+    let o = Command::new("uci")
+        .args(["changes", "podkop"])
+        .output()
+        .map_err(|_| "uci")?;
+    if !o.status.success() || !o.stdout.is_empty() {
+        return Err("uncommitted");
+    }
+    Ok(())
+}
+fn checked_link(mut u: url::Url) -> Result<String> {
+    u.set_fragment(None);
+    if u.scheme() != "vless"
+        || u.as_str().contains(['\'', '"', '\\', '`', '$', '\n', '\r'])
+        || u.as_str().len() > 16384
+    {
+        return Err("link");
+    }
+    let mut child = Command::new("sing-box")
+        .args(["tools", "decode-link", "--compact"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "engine")?;
+    let write = child
+        .stdin
+        .take()
+        .ok_or("stdin")?
+        .write_all(u.as_str().as_bytes());
+    let out = child.wait_with_output().map_err(|_| "decode")?;
+    if write.is_err() || !out.status.success() || !out.stderr.is_empty() {
+        return Err("unsupported");
+    }
+    let decoded: V = serde_json::from_slice(&out.stdout).map_err(|_| "decode")?;
+    if decoded["type"] != "vless" || decoded["tls"]["insecure"] == true {
+        return Err("unsupported");
+    }
+    let mut check = Command::new("sing-box")
+        .args(["check", "-c", "/dev/stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "check")?;
+    let write = check
+        .stdin
+        .take()
+        .ok_or("stdin")?
+        .write_all(json!({"outbounds":[decoded]}).to_string().as_bytes());
+    if !check.wait().map_err(|_| "check")?.success() || write.is_err() {
+        return Err("check");
+    }
+    Ok(u.into())
+}
+fn insert(raw: &str, links: &[String]) -> Result<String> {
+    let mut active = false;
+    let mut result = raw.to_owned();
+    let mut offset = 0;
+    let mut last = 0;
+    for line in raw.split_inclusive('\n') {
+        offset += line.len();
+        let mut words = line.split_whitespace();
+        if words.next() == Some("config") {
+            active = words.next() == Some("section")
+                && words
+                    .next()
+                    .is_some_and(|s| s.trim_matches(['\'', '"']) == "main");
+        }
+        if active
+            && line
+                .split_whitespace()
+                .take(2)
+                .eq(["list", "urltest_proxy_links"])
+        {
+            last = offset
+        }
+    }
+    if last == 0 {
+        return Err("section");
+    }
+    let mut extra = String::new();
+    if !raw[..last].ends_with('\n') {
+        extra.push('\n')
+    }
+    for link in links {
+        extra.push_str(&format!("\tlist urltest_proxy_links '{link}'\n"))
+    }
+    result.insert_str(last, &extra);
+    Ok(result)
+}
+fn reload() -> Result<()> {
+    let mut cmd = Command::new("/etc/init.d/podkop");
+    cmd.arg("reload")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if !cmd.status().map_err(|_| "reload")?.success() {
+        return Err("reload");
+    }
+    Ok(())
+}
+pub fn pending() -> bool {
+    Path::new(PENDING).exists()
+}
+fn state() -> Result<V> {
+    serde_json::from_slice(&fs::read(PENDING).map_err(|_| "expired")?).map_err(|_| "invalid")
+}
+fn finish(t: &V, confirm: bool, boot: bool) -> Result<V> {
+    let current = fs::read(FILE).map_err(|_| "config")?;
+    let revision = crate::digest(&current);
+    if t["after"] == revision {
+        if confirm {
+            no_changes()?;
+            let actual = live()?;
+            if actual["active"].is_null()
+                || actual["nodes"].as_array().map(Vec::len)
+                    != t["count"].as_u64().map(|n| n as usize)
+            {
+                return Err("engine");
+            }
+            selector::latency("main-out")?;
+        } else {
+            let backup = fs::read(BACKUP).map_err(|_| "backup")?;
+            if t["before"] != crate::digest(&backup) {
+                return Err("backup");
+            }
+            save(FILE, &backup)?;
+        }
+    } else if confirm || t["before"] != revision {
+        return Err("external change");
+    }
+    if !confirm && !boot {
+        reload()?
+    }
+    fs::remove_file(PENDING).map_err(|_| "storage")?;
+    Ok(json!({"ok":true}))
+}
+pub fn recover(token: Option<&str>) -> Result<V> {
+    if token.is_some() {
+        std::thread::sleep(Duration::from_secs(90))
+    }
+    if !pending() {
+        return Ok(V::Null);
+    }
+    for _ in 0..15 {
+        if let Ok(_lock) = selector::lock() {
+            if !pending() {
+                return Ok(V::Null);
+            }
+            let t = state()?;
+            if token.is_some_and(|v| t["token"] != v) {
+                return Ok(V::Null);
+            }
+            return finish(&t, false, token.is_none());
+        }
+        std::thread::sleep(Duration::from_secs(1))
+    }
+    Err("busy")
+}
+pub fn run(method: &str, r: &V) -> Result<V> {
+    let _lock = selector::lock()?;
+    if method != "apply" {
+        let t = state()?;
+        if t["token"] != r["token"] {
+            return Err("token");
+        }
+        return finish(&t, method == "confirm_apply", false);
+    }
+    if pending() || selector::pending_exists() {
+        return Err("busy");
+    }
+    no_changes()?;
+    let raw = fs::read_to_string(FILE).map_err(|_| "config")?;
+    let before = crate::digest(raw.as_bytes());
+    let data = live()?;
+    if r["revision"] != before || data["revision"] != before || data["active"].is_null() {
+        return Err("stale");
+    }
+    let existing = data["nodes"].as_array().ok_or("empty")?;
+    let mut ids = r["ids"]
+        .as_str()
+        .ok_or("ids")?
+        .split(',')
+        .collect::<HashSet<_>>();
+    if ids.is_empty() || ids.len() > 8 || ids.contains("") {
+        return Err("batch");
+    }
+    let body = sources::stored(r["name"].as_str().ok_or("name")?)?;
+    let mut links = Vec::new();
+    for (row, u) in profiles(&body)? {
+        let id = row["id"].as_str().ok_or("id")?;
+        if !ids.remove(id) {
+            continue;
+        }
+        if existing.iter().any(|n| n["id"] == id)
+            || !(row["enabled"] == true || row["reason"] == "unverified")
+        {
+            return Err("unsupported");
+        }
+        links.push(checked_link(u)?)
+    }
+    if !ids.is_empty() || links.is_empty() {
+        return Err("changed");
+    }
+    let candidate = insert(&raw, &links)?;
+    save(STAGE, candidate.as_bytes())?;
+    let staged = Command::new("uci")
+        .args([
+            "-c",
+            ROOT,
+            "-d",
+            "\n",
+            "get",
+            "podkop.main.urltest_proxy_links",
+        ])
+        .output()
+        .map_err(|_| "uci")?;
+    let _ = fs::remove_file(STAGE);
+    let value = String::from_utf8(staged.stdout).map_err(|_| "uci")?;
+    let list = value.lines().collect::<Vec<_>>();
+    let count = existing.len() + links.len();
+    if !staged.status.success() || list.len() != count || list[existing.len()..] != links {
+        return Err("candidate");
+    }
+    save(BACKUP, raw.as_bytes())?;
+    if fs::read(BACKUP).map_err(|_| "backup")? != raw.as_bytes() {
+        return Err("backup");
+    }
+    let token = fs::read_to_string("/proc/sys/kernel/random/uuid").map_err(|_| "token")?;
+    let token = token.trim();
+    let t = json!({"token":token,"before":before,"after":crate::digest(candidate.as_bytes()),"count":count});
+    no_changes()?;
+    if fs::read(FILE).map_err(|_| "config")? != raw.as_bytes() {
+        return Err("stale");
+    }
+    save(PENDING, t.to_string().as_bytes())?;
+    if Command::new("/proc/self/exe")
+        .args(["guard", token])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_err()
+    {
+        let _ = fs::remove_file(PENDING);
+        return Err("guard");
+    }
+    save(FILE, candidate.as_bytes())?;
+    if reload().is_err() {
+        finish(&t, false, false)?;
+        return Err("reload");
+    }
+    Ok(json!({"token":token,"seconds":90}))
+}
+#[test]
+fn append_preserves_other_sections() {
+    let config = "config section 'main'\n list urltest_proxy_links 'first'\nconfig section other\n list urltest_proxy_links 'another'\n";
+    let result = insert(config, &["new".into()]).unwrap();
+    assert_eq!(
+        result,
+        config.replace(
+            "config section other",
+            "\tlist urltest_proxy_links 'new'\nconfig section other"
+        )
+    );
+    assert!(insert("config section other", &["new".into()]).is_err());
+}

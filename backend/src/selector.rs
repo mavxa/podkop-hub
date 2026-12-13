@@ -20,7 +20,7 @@ fn engine(args: &[&str]) -> Result<V> {
     }
     serde_json::from_slice(&out.stdout).map_err(|_| "engine")
 }
-fn latency(tag: &str) -> Result<u64> {
+pub fn latency(tag: &str) -> Result<u64> {
     engine(&["get_proxy_latency", tag, "3000"])?["delay"]
         .as_u64()
         .filter(|v| *v > 0)
@@ -54,6 +54,9 @@ fn age() -> Result<u64> {
         .map(|d| d.as_secs())
         .map_err(|_| "clock")
 }
+pub fn pending_exists() -> bool {
+    std::path::Path::new(PENDING).exists()
+}
 fn pending() -> Result<V> {
     let buf = fs::read(PENDING).map_err(|_| "expired")?;
     serde_json::from_slice(&buf).map_err(|_| "expired")
@@ -78,7 +81,7 @@ fn finish(trial: &V, confirm: bool) -> Result<V> {
     fs::remove_file(PENDING).map_err(|_| "expired")?;
     Ok(json!({"ok":true}))
 }
-fn lock() -> Result<std::fs::File> {
+pub fn lock() -> Result<std::fs::File> {
     let f = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -107,6 +110,9 @@ pub fn watchdog(token: &str) -> Result<V> {
 }
 pub fn run(method: &str, r: &V) -> Result<V> {
     let _lock = lock()?;
+    if crate::apply::pending() {
+        return Err("busy");
+    }
     if matches!(method, "confirm" | "rollback") {
         let t = pending()?;
         if t["token"] != r["token"] {

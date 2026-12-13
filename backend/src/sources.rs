@@ -129,3 +129,11 @@ fn protects_previous_cache() {
     fs::remove_file(p).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+pub fn stored(name: &str) -> Result<String> {
+    if !valid(name) {
+        return Err("name");
+    }
+    let v = read(&Path::new(ROOT).join(format!("{name}.json")))?;
+    Ok(v["body"].as_str().ok_or("storage")?.to_owned())
+}

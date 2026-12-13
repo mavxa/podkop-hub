@@ -1,3 +1,4 @@
+mod apply;
 mod feed;
 mod selector;
 mod sources;
@@ -279,6 +280,13 @@ fn profiles(input: &str) -> Result<Vec<(V, Url)>> {
         Ok(rows)
     }
 }
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 fn live() -> Result<V> {
     let out = Command::new("uci")
         .args(["-q", "-d", "\n", "get", "podkop.main.urltest_proxy_links"])
@@ -294,11 +302,7 @@ fn live() -> Result<V> {
     }
     let mut active = V::Null;
     let mut selector = V::Null;
-    let revision = Sha256::digest(std::fs::read("/etc/config/podkop").map_err(|_| "config")?)
-        .iter()
-        .take(12)
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let revision = digest(&std::fs::read("/etc/config/podkop").map_err(|_| "config")?);
     if nodes.len() == raw.lines().count()
         && let Ok(output) = Command::new("podkop")
             .args(["clash_api", "get_proxies"])
@@ -347,10 +351,12 @@ fn attach_status(nodes: &mut [V], proxies: &V) -> V {
 fn run() -> Result<V> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.first().map(String::as_str) {
+        Some("guard") if args.len() == 2 => return apply::recover(Some(&args[1])),
+        Some("recover") => return apply::recover(None),
         Some("watchdog") if args.len() == 2 => return selector::watchdog(&args[1]),
         Some("list") => {
             return Ok(
-                json!({"list_servers":{},"select":{"id":"String","revision":"String"},"test_latency":{"id":"String","revision":"String"},"confirm":{"token":"String"},"rollback":{"token":"String"},"preview_source":{"url":"String"},"list_sources":{},"save_source":{"name":"String","url":"String"},"read_source":{"name":"String"},"refresh_source":{"name":"String"},"remove_source":{"name":"String"}}),
+                json!({"apply":{"name":"String","ids":"String","revision":"String"},"confirm_apply":{"token":"String"},"revert_apply":{"token":"String"},"list_servers":{},"select":{"id":"String","revision":"String"},"test_latency":{"id":"String","revision":"String"},"confirm":{"token":"String"},"rollback":{"token":"String"},"preview_source":{"url":"String"},"list_sources":{},"save_source":{"name":"String","url":"String"},"read_source":{"name":"String"},"refresh_source":{"name":"String"},"remove_source":{"name":"String"}}),
             );
         }
         Some("call") if args.get(1).map(String::as_str) == Some("list_servers") => return live(),
@@ -369,6 +375,9 @@ fn run() -> Result<V> {
     if args[0] == "fetch" || args[0] == "call" {
         let request: V = serde_json::from_str(&s).map_err(|_| "request")?;
         if args[0] == "call" && args[1] != "preview_source" {
+            if matches!(args[1].as_str(), "apply" | "confirm_apply" | "revert_apply") {
+                return apply::run(&args[1], &request);
+            }
             if matches!(
                 args[1].as_str(),
                 "select" | "test_latency" | "confirm" | "rollback"

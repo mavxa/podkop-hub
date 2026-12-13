@@ -19,6 +19,9 @@ for cpu in x86_64 aarch64; do
  if [[ $cpu == aarch64 ]]; then arch=aarch64_cortex-a53; fi
  install -Dm755 "backend/target/$cpu-unknown-linux-musl/release/podkop-hub" "$root/$arch/usr/libexec/rpcd/podkop-hub"
  install -Dm644 packages/podkop-hub/acl.json "$root/$arch/usr/share/rpcd/acl.d/podkop-hub.json"
+ install -Dm755 packages/podkop-hub/init "$root/$arch/etc/init.d/podkop-hub"
+ mkdir -p "$root/$arch/etc/rc.d"
+ ln -s ../init.d/podkop-hub "$root/$arch/etc/rc.d/S94podkop-hub"
  package podkop-hub "$arch" "rpcd uci curl"
 done
 ui=packages/luci-app-podkop-hub
