@@ -1,3 +1,4 @@
+mod feed;
 use base64::prelude::*;
 use percent_encoding::percent_decode_str;
 use serde_json::{Value as V, json};
@@ -298,9 +299,10 @@ fn attach_status(nodes: &mut [V], proxies: &V) -> V {
 fn run() -> Result<V> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.first().map(String::as_str) {
-        Some("list") => return Ok(json!({"list_servers":{}})),
+        Some("list") => return Ok(json!({"list_servers":{},"preview_source":{"url":"String"}})),
         Some("call") if args.get(1).map(String::as_str) == Some("list_servers") => return live(),
-        Some("import" | "preview") => {}
+        Some("call") if args.get(1).map(String::as_str) == Some("preview_source") => {}
+        Some("import" | "preview" | "fetch") => {}
         _ => return Err("expected import or preview"),
     }
     let mut s = String::new();
@@ -310,6 +312,11 @@ fn run() -> Result<V> {
         .map_err(|_| "stdin")?;
     if s.len() > LIMIT as usize {
         return Err("limit");
+    }
+    if args[0] == "fetch" || args[0] == "call" {
+        let request: V = serde_json::from_str(&s).map_err(|_| "request")?;
+        let body = feed::download(request["url"].as_str().ok_or("url")?)?;
+        return Ok(json!({"nodes":parse(&body)?}));
     }
     if args[0] == "import" {
         return Ok(json!({"nodes":parse(&s)?}));
