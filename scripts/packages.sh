@@ -24,6 +24,7 @@ for cpu in x86_64 aarch64; do
  ln -s ../init.d/podkop-hub "$root/$arch/etc/rc.d/S94podkop-hub"
  package podkop-hub "$arch" "rpcd uci curl"
 done
+version=0.1.0_alpha1-r2
 ui=packages/luci-app-podkop-hub
 static="$root/noarch/www/luci-static/resources"
 install -Dm644 "$ui/menu.json" "$root/noarch/usr/share/luci/menu.d/luci-app-podkop-hub.json"

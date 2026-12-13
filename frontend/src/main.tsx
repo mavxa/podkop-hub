@@ -141,11 +141,7 @@ function App() {
   const [saved, setSaved] = useState<Source[]>([]);
   const [sourceError, setSourceError] = useState(false);
   const api = window.hubSources;
-  async function manage(
-    action?: "save" | "remove" | "refresh",
-    name = "",
-    url = "",
-  ) {
+  async function manage(action?: "save" | "remove", name = "", url = "") {
     if (!api) return;
     setSourceError(false);
     loading(true);
@@ -172,7 +168,42 @@ function App() {
       loading(false);
     }
   }
-  async function importFeed(file: File | string | Source) {
+  const [notice, notify] = useState("");
+  async function pullSource(name = append) {
+    if (!api || busy) return;
+    if (
+      (diff || manual || (!append && imported)) &&
+      !confirm(
+        t(
+          "Сбросить текущий предпросмотр после обновления?",
+          "Discard the current preview after refreshing?",
+        ),
+      )
+    )
+      return;
+    loading(true);
+    setSourceError(false);
+    fail("");
+    notify("");
+    try {
+      const { sources } = await api.list();
+      if (!sources) throw Error();
+      setSaved(sources);
+      if (!name && sources.length !== 1) {
+        go(1);
+        return;
+      }
+      const item = await api.refresh(name || sources[0].name);
+      if (!item?.count || !item.name) throw Error();
+      setSaved(sources.map((s) => (s.name === item.name ? item : s)));
+      await importFeed(item, true);
+    } catch {
+      setSourceError(true);
+    } finally {
+      loading(false);
+    }
+  }
+  async function importFeed(file: File | string | Source, replace = false) {
     loading(true);
     fail("");
     try {
@@ -200,7 +231,9 @@ function App() {
         typeof file === "object" && "updated" in file
           ? file.name
           : "Feed " + (count + 1);
-      const merged = new Map((imported ?? []).map((n) => [n.id, n]));
+      const merged = new Map(
+        (replace ? [] : (imported ?? [])).map((n) => [n.id, n]),
+      );
       for (const node of result.nodes) {
         const previous = merged.get(node.id);
         merged.set(
@@ -217,9 +250,17 @@ function App() {
       }
       if (merged.size > 2000) throw Error();
       const savedName =
-        !imported && typeof file === "object" && "updated" in file
+        (replace || !imported) && typeof file === "object" && "updated" in file
           ? file.name
           : "";
+      if (replace) {
+        edit({});
+        notify(
+          t("Подписка обновлена", "Subscription refreshed") +
+            " · " +
+            new Date().toLocaleTimeString(),
+        );
+      } else notify("");
       setAppend(savedName);
       record(
         [...merged.values()].map((n) =>
@@ -231,7 +272,7 @@ function App() {
             : n,
         ),
       );
-      sourceCount(count + 1);
+      sourceCount(replace ? 1 : count + 1);
       go(0);
       reset();
       select("");
@@ -391,6 +432,8 @@ function App() {
   function cancel() {
     edit({});
     select("");
+    notify("");
+    setSourceError(false);
     sourceCount(0);
     setAppend("");
     record(null);
@@ -474,9 +517,20 @@ function App() {
             ),
           )}
         </nav>
-        {append && (
+        {page === 0 && sourceError && (
+          <aside role="alert">
+            {t(
+              "Не удалось обновить подписку. Прежний список сохранён.",
+              "Subscription refresh failed. Previous list preserved.",
+            )}
+          </aside>
+        )}
+        {page === 0 && append && (
           <aside>
-            {append} ·{" "}
+            <span role="status">
+              {notice} {append} · {rows.length}
+            </span>{" "}
+            ·{" "}
             {t(
               "Выберите до 8 новых узлов. Текущие записи сохранятся.",
               "Select up to 8 new nodes. Existing entries are kept.",
@@ -589,14 +643,46 @@ function App() {
               <h2>
                 {tabs[0]} <small>{filtered.length}</small>
               </h2>
+              {api && (
+                <button
+                  type="button"
+                  className="push primary"
+                  onClick={() => pullSource()}
+                  disabled={busy || !!trial}
+                >
+                  <CloudDownload />
+                  {t("Обновить подписку", "Refresh subscription")}
+                </button>
+              )}
               <button
                 type="button"
-                className="push"
-                onClick={refresh}
+                className={api ? "" : "push"}
+                onClick={
+                  append
+                    ? () => {
+                        if (
+                          !diff ||
+                          confirm(t("Отменить изменения?", "Discard changes?"))
+                        )
+                          cancel();
+                      }
+                    : refresh
+                }
                 disabled={busy}
+                aria-label={
+                  append
+                    ? t("К группе Podkop", "Back to Podkop")
+                    : t("Обновить группу Podkop", "Reload Podkop group")
+                }
               >
-                <RefreshCw />
-                {t("Обновить список", "Refresh list")}
+                {append ? (
+                  t("К группе Podkop", "Back to Podkop")
+                ) : (
+                  <>
+                    <RefreshCw />
+                    {api ? null : t("Обновить список", "Refresh list")}
+                  </>
+                )}
               </button>
             </div>
             <div className="filters">
@@ -774,9 +860,9 @@ function App() {
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => manage("refresh", item.name)}
+                        onClick={() => pullSource(item.name)}
                       >
-                        {t("Обновить", "Refresh")}
+                        {t("Обновить подписку", "Refresh subscription")}
                       </button>
                       <button
                         type="button"

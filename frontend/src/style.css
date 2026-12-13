@@ -523,3 +523,6 @@
   border-radius: 12px;
   border: 1px solid var(--warn);
 }
+#podkop-hub .ph .title {
+  flex-wrap: wrap;
+}

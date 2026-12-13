@@ -29,11 +29,11 @@ return view.extend({
     requestAnimationFrame(function() {
       const script = document.createElement('script');
       script.type = 'module';
-      script.src = base + 'hub.js';
+      script.src = base + 'hub.js?v=2';
       script.onerror = function() { mount.textContent = _('Unable to load Podkop Hub'); };
       mount.appendChild(script);
     });
-    return E('div', {}, [E('link', {rel:'stylesheet', href:base+'hub.css'}), mount]);
+    return E('div', {}, [E('link', {rel:'stylesheet', href:base+'hub.css?v=2'}), mount]);
   },
   handleSaveApply: null,
   handleSave: null,
