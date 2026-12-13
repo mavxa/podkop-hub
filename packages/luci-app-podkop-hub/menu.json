@@ -1,0 +1,8 @@
+{
+  "admin/services/podkop-hub": {
+    "title": "Podkop Hub",
+    "order": 55,
+    "action": { "type": "view", "path": "podkop-hub" },
+    "depends": { "acl": ["luci-app-podkop-hub"] }
+  }
+}
