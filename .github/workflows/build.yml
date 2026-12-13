@@ -1,0 +1,54 @@
+name: Build and test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Configure Rust
+        run: |
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+      - name: Check CLI
+        working-directory: backend
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Check UI
+        run: |
+          bun install --frozen-lockfile
+          bun run lint
+          bun run build
+          bun run playwright install --with-deps chromium
+          bun run dev --host 127.0.0.1 &
+          for i in {1..60}; do curl -fsS http://127.0.0.1:5173/ >/dev/null && break; sleep 1; done
+          bun run test:ui
+      - name: Build APKs
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        run: |
+          cargo build --locked --manifest-path backend/Cargo.toml --release --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+          curl -fsSL --retry 3 https://downloads.openwrt.org/releases/25.12.2/targets/x86/64/openwrt-sdk-25.12.2-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst -o sdk.zst
+          echo "4abb32a6dd05f80c24fc1a487a94b1f5f0a5d4cd560ff3dd8c1bf77793a2d5dc  sdk.zst" | sha256sum -c
+          tar --zstd -xf sdk.zst --wildcards '*/staging_dir/host/bin/*' '*/staging_dir/host/lib/*'
+          export STAGING_DIR_HOST=$(realpath openwrt-sdk-*/staging_dir/host)
+          scripts/packages.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: podkop-hub-preview
+          path: |
+            dist/*.apk
+            docs/hub-*.png
