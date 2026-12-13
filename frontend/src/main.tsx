@@ -37,8 +37,26 @@ type Data = {
   section: string;
   error?: string;
 };
+type Source = {
+  name: string;
+  count: number;
+  updated: number;
+  usage: {
+    upload?: number;
+    download?: number;
+    total?: number;
+    expire?: number;
+  };
+};
 declare global {
   interface Window {
+    hubSources?: {
+      list: () => Promise<{ sources: Source[] }>;
+      read: (name: string) => Promise<Data>;
+      save: (name: string, url: string) => Promise<Source>;
+      refresh: (name: string) => Promise<Source>;
+      remove: (name: string) => Promise<{ removed: boolean }>;
+    };
     podkopPreview?: (url: string) => Promise<Data>;
     podkopRead?: () => Promise<Data>;
   }
@@ -101,12 +119,49 @@ function App() {
     void refresh();
   }, []);
   const [count, sourceCount] = useState(0);
-  async function upload(file: File | string) {
+  const [saved, setSaved] = useState<Source[]>([]);
+  const [sourceError, setSourceError] = useState(false);
+  const api = window.hubSources;
+  async function manage(
+    action?: "save" | "remove" | "refresh",
+    name = "",
+    url = "",
+  ) {
+    if (!api) return;
+    setSourceError(false);
+    loading(true);
+    try {
+      if (
+        action === "remove" &&
+        !confirm(
+          t("Удалить сохранённую подписку ", "Remove saved source ") +
+            name +
+            "?",
+        )
+      )
+        return;
+      if (action) {
+        const result = await api[action](name, url);
+        if (!result || "error" in result) throw Error();
+      }
+      const result = await api.list();
+      if (!result.sources) throw Error();
+      setSaved(result.sources);
+    } catch {
+      setSourceError(true);
+    } finally {
+      loading(false);
+    }
+  }
+  async function importFeed(file: File | string | Source) {
     loading(true);
     fail("");
     try {
       let result: Data;
-      if (typeof file === "string" && window.podkopPreview) {
+      if (typeof file === "object" && "updated" in file) {
+        if (!api) throw Error();
+        result = await api.read(file.name);
+      } else if (typeof file === "string" && window.podkopPreview) {
         result = await window.podkopPreview(file);
       } else {
         if (typeof file !== "string" && file.size > 2097152) throw Error();
@@ -122,14 +177,22 @@ function App() {
         result = await res.json();
       }
       if (!result.nodes?.length) throw Error();
-      const source = "Feed " + (count + 1);
+      const source =
+        typeof file === "object" && "updated" in file
+          ? file.name
+          : "Feed " + (count + 1);
       const merged = new Map((imported ?? []).map((n) => [n.id, n]));
       for (const node of result.nodes) {
         const previous = merged.get(node.id);
         merged.set(
           node.id,
           previous
-            ? { ...previous, source: previous.source + ", " + source }
+            ? {
+                ...previous,
+                source: [
+                  ...new Set([...previous.source.split(", "), source]),
+                ].join(", "),
+              }
             : { ...node, source },
         );
       }
@@ -164,7 +227,7 @@ function App() {
         : n.ms + t(" мс", " ms");
   const latency = (n: NodeRow) => (n.ms != null && n.ms >= 0 ? n.ms : Infinity);
   const reasons: Record<string, string> = {
-    chain: t("Цепочка","Chain"),
+    chain: t("Цепочка", "Chain"),
     unverified: t("Нужна проверка", "Unverified"),
     extra: "extra JSON",
     reality: "Reality",
@@ -174,13 +237,15 @@ function App() {
     security: "TLS",
   };
   const options = (key: "region" | "transport" | "source") =>
-    [...new Set(rows.map((n) => n[key]).filter(Boolean))].sort();
+    [
+      ...new Set(rows.flatMap((n) => n[key].split(", ")).filter(Boolean)),
+    ].sort();
   const filtered = rows.filter(
     (n) =>
       (!q || n.name.toLowerCase().includes(q.toLowerCase())) &&
       (!region || region === n.region) &&
       (!type || n.transport === type) &&
-      (!source || source === n.source) &&
+      (!source || n.source.split(", ").includes(source)) &&
       (!state ||
         (state === "on"
           ? enabled(n)
@@ -279,7 +344,10 @@ function App() {
                 type="button"
                 key={tabs[i]}
                 aria-current={page === i ? "page" : undefined}
-                onClick={() => go(i)}
+                onClick={() => {
+                  go(i);
+                  if (i === 1) void manage();
+                }}
               >
                 <Icon />
                 {tabs[i]}
@@ -470,9 +538,73 @@ function App() {
             <h2>{tabs[page]}</h2>
             {page === 1 ? (
               <>
+                {sourceError && (
+                  <aside role="alert">
+                    {t(
+                      "Операция не выполнена. Проверьте права, имя и доступность подписки.",
+                      "Operation failed. Check permissions, name and feed availability.",
+                    )}
+                  </aside>
+                )}
+                {saved.map((item) => {
+                  const { upload, download, total, expire } = item.usage;
+                  const gb = (n: number) =>
+                    (n / 1073741824).toFixed(2) + " GiB";
+                  return (
+                    <div key={item.name} className="saved">
+                      <b>
+                        {item.name} · {item.count}
+                      </b>
+                      <span>
+                        {new Date(item.updated * 1000).toLocaleString(
+                          en ? "en" : "ru",
+                        )}
+                      </span>
+                      {upload != null && download != null && (
+                        <span>
+                          {gb(upload + download)}
+                          {total ? " / " + gb(total) : ""}
+                        </span>
+                      )}
+                      {!!expire && (
+                        <span>
+                          {t("До ", "Until ")}
+                          {new Date(expire * 1000).toLocaleDateString(
+                            en ? "en" : "ru",
+                          )}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => importFeed(item)}
+                      >
+                        {t("Предпросмотр", "Preview")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => manage("refresh", item.name)}
+                      >
+                        {t("Обновить", "Refresh")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => manage("remove", item.name)}
+                      >
+                        {t("Удалить", "Remove")}
+                      </button>
+                    </div>
+                  );
+                })}
                 {options("source").map((s) => (
                   <p key={s}>
-                    {s} · {rows.filter((n) => n.source === s).length}
+                    {s} ·{" "}
+                    {
+                      rows.filter((n) => n.source.split(", ").includes(s))
+                        .length
+                    }
                   </p>
                 ))}
                 {((demo && import.meta.env.DEV) || window.podkopPreview) &&
@@ -480,10 +612,22 @@ function App() {
                     <div className="feed">
                       <p>
                         {t(
-                          "Ссылки не сохраняются. Предпросмотр объединяет источники до отмены или перезагрузки страницы.",
-                          "URLs are not saved. Preview merges sources until discarded or reloaded.",
+                          api
+                            ? "Предпросмотр не сохраняет ссылку. Для хранения на роутере задайте имя и нажмите «Сохранить»."
+                            : "Предпросмотр до перезагрузки страницы.",
+                          api
+                            ? "Preview is temporary. Enter a name and choose Save to store on the router."
+                            : "Preview until page reload.",
                         )}
                       </p>
+                      {api && (
+                        <input
+                          id="ph-source"
+                          aria-label={t("Имя", "Name")}
+                          placeholder={t("Имя подписки", "Source name")}
+                          maxLength={48}
+                        />
+                      )}
                       <input
                         aria-label="HTTPS URL"
                         id="ph-url"
@@ -499,13 +643,37 @@ function App() {
                           const field =
                             document.querySelector<HTMLInputElement>("#ph-url");
                           if (field?.value) {
-                            void upload(field.value);
+                            void importFeed(field.value);
                             field.value = "";
                           }
                         }}
                       >
                         {t("Добавить в предпросмотр", "Add to preview")}
                       </button>
+                      {api && (
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={busy}
+                          onClick={() => {
+                            const name = document
+                              .querySelector<HTMLInputElement>("#ph-source")
+                              ?.value.trim();
+                            const field =
+                              document.querySelector<HTMLInputElement>(
+                                "#ph-url",
+                              );
+                            if (name && field?.value) {
+                              void manage("save", name, field.value);
+                              field.value = "";
+                            } else {
+                              setSourceError(true);
+                            }
+                          }}
+                        >
+                          {t("Сохранить", "Save")}
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <p>
@@ -526,7 +694,7 @@ function App() {
                       disabled={busy || (!imported && (!!diff || !!manual))}
                       onChange={(e) => {
                         const f = e.target.files?.[0];
-                        if (f) void upload(f);
+                        if (f) void importFeed(f);
                         e.target.value = "";
                       }}
                     />

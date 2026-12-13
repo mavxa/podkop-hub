@@ -481,5 +481,23 @@
   margin-bottom: 20px;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--line);
-  & input {width:100%;border:1px solid var(--line);border-radius:8px;padding:12px;font-size:16px}
+  & input {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px;
+    font-size: 16px;
+  }
+}
+#podkop-hub .ph .saved {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  padding: 16px 0;
+  overflow-wrap: anywhere;
+}
+#podkop-hub .ph .saved button {
+  margin: 0;
 }
