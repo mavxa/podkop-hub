@@ -37,6 +37,52 @@ try {
     await file.setInputFiles("tests/xray.json");
     await page.getByRole("dialog").waitFor();
     await page.getByText("Удалить · 100").waitFor();
+    await page.addInitScript(() => {
+      const source = { name: "Primary", updated: 123, count: 153 };
+      const node = {
+        id: "a",
+        enabled: true,
+        name: "Live",
+        region: "DE",
+        protocol: "VLESS",
+        transport: "tcp",
+        reason: null,
+      };
+      let calls = 0;
+      Object.assign(window, {
+        podkopRead: async () => ({ nodes: [node], section: "main" }),
+        hubSources: {
+          list: async () => ({ sources: [source] }),
+          refresh: async () => (++calls === 1 ? source : { error: "offline" }),
+          read: async () => ({
+            nodes: Array.from({ length: 153 }, (_, i) =>
+              i ? { ...node, id: String(i), name: "Test " + i } : node,
+            ),
+          }),
+        },
+      });
+    });
+    await page.reload();
+    await page.getByText("Live", { exact: true }).waitFor();
+    assert.equal(await switches.count(), 1);
+    const update = page.getByRole("button", {
+      name: "Обновить подписку",
+      exact: true,
+    });
+    await update.click();
+    await page.getByText("Test 152", { exact: true }).waitFor();
+    assert.equal(await switches.count(), 153);
+    assert.equal(await page.locator("input:checked").count(), 1);
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    await update.click();
+    await page.getByRole("alert").waitFor();
+    assert.equal(await switches.count(), 153);
+    await page.getByText("К группе Podkop", { exact: true }).click();
+    assert.equal(await switches.count(), 1);
     await page.close();
     console.log(width, "ok");
   }
