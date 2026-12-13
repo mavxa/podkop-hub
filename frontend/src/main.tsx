@@ -39,6 +39,7 @@ type Data = {
 };
 declare global {
   interface Window {
+    podkopPreview?: (url: string) => Promise<Data>;
     podkopRead?: () => Promise<Data>;
   }
 }
@@ -99,24 +100,45 @@ function App() {
   useEffect(() => {
     void refresh();
   }, []);
-  async function upload(file: File) {
+  const [count, sourceCount] = useState(0);
+  async function upload(file: File | string) {
     loading(true);
     fail("");
     try {
-      if (file.size > 2097152) throw Error();
-      const res = await fetch("/hub-import", {
-        method: "POST",
-        headers: { "X-Hub": "local" },
-        body: file,
-      });
-      if (!res.ok) throw Error();
-      const { nodes } = await res.json();
-      if (!nodes?.length) throw Error();
-      record(nodes.map((n: NodeRow) => ({ ...n, source: "Local" })));
+      let result: Data;
+      if (typeof file === "string" && window.podkopPreview) {
+        result = await window.podkopPreview(file);
+      } else {
+        if (typeof file !== "string" && file.size > 2097152) throw Error();
+        const res = await fetch("/hub-import", {
+          method: "POST",
+          headers: {
+            "X-Hub": "local",
+            "X-Source": typeof file === "string" ? "url" : "file",
+          },
+          body: typeof file === "string" ? JSON.stringify({ url: file }) : file,
+        });
+        if (!res.ok) throw Error();
+        result = await res.json();
+      }
+      if (!result.nodes?.length) throw Error();
+      const source = "Feed " + (count + 1);
+      const merged = new Map((imported ?? []).map((n) => [n.id, n]));
+      for (const node of result.nodes) {
+        const previous = merged.get(node.id);
+        merged.set(
+          node.id,
+          previous
+            ? { ...previous, source: previous.source + ", " + source }
+            : { ...node, source },
+        );
+      }
+      if (merged.size > 2000) throw Error();
+      record([...merged.values()]);
+      sourceCount(count + 1);
       go(0);
       reset();
       select("");
-      edit({});
       show(true);
     } catch {
       fail("import");
@@ -183,6 +205,7 @@ function App() {
   function cancel() {
     edit({});
     select("");
+    sourceCount(0);
     record(null);
     show(false);
     reset();
@@ -309,7 +332,7 @@ function App() {
                 <div>
                   <button
                     type="button"
-                    disabled={!demo}
+                    disabled={!demo && !imported}
                     aria-pressed={!manual}
                     onClick={() => select("")}
                   >
@@ -317,7 +340,7 @@ function App() {
                   </button>
                   <button
                     type="button"
-                    disabled={!demo || !group.length}
+                    disabled={(!demo && !imported) || !group.length}
                     aria-pressed={!!manual}
                     onClick={() => select(group[0]?.id)}
                   >
@@ -393,7 +416,7 @@ function App() {
                   <button
                     type="button"
                     className="name"
-                    disabled={!demo || !enabled(n)}
+                    disabled={(!demo && !imported) || !enabled(n)}
                     onClick={() => select(n.id)}
                   >
                     <span>{flag(n.region)}</span>
@@ -421,7 +444,7 @@ function App() {
                     aria-checked={enabled(n)}
                     aria-label={`URLTest ${n.name}`}
                     checked={enabled(n)}
-                    disabled={!demo || !!n.reason}
+                    disabled={(!demo && !imported) || !!n.reason}
                     onChange={(e) => {
                       edit({ ...changes, [n.id]: e.target.checked });
                       if (n.id === manual) select("");
@@ -451,6 +474,46 @@ function App() {
                     {s} · {rows.filter((n) => n.source === s).length}
                   </p>
                 ))}
+                {((demo && import.meta.env.DEV) || window.podkopPreview) &&
+                  (window.isSecureContext ? (
+                    <div className="feed">
+                      <p>
+                        {t(
+                          "Ссылки не сохраняются. Предпросмотр объединяет источники до отмены или перезагрузки страницы.",
+                          "URLs are not saved. Preview merges sources until discarded or reloaded.",
+                        )}
+                      </p>
+                      <input
+                        aria-label="HTTPS URL"
+                        id="ph-url"
+                        type="password"
+                        autoComplete="off"
+                        placeholder="https://…"
+                        maxLength={4096}
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || (!imported && (!!diff || !!manual))}
+                        onClick={() => {
+                          const field =
+                            document.querySelector<HTMLInputElement>("#ph-url");
+                          if (field?.value) {
+                            void upload(field.value);
+                            field.value = "";
+                          }
+                        }}
+                      >
+                        {t("Добавить в предпросмотр", "Add to preview")}
+                      </button>
+                    </div>
+                  ) : (
+                    <p>
+                      {t(
+                        "Для ввода ссылки откройте LuCI по HTTPS.",
+                        "Use HTTPS for subscription links.",
+                      )}
+                    </p>
+                  ))}
                 {demo && import.meta.env.DEV && (
                   <label>
                     {t(
@@ -459,7 +522,7 @@ function App() {
                     )}
                     <input
                       type="file"
-                      disabled={busy || !!diff || !!manual || !!imported}
+                      disabled={busy || (!imported && (!!diff || !!manual))}
                       onChange={(e) => {
                         const f = e.target.files?.[0];
                         if (f) void upload(f);

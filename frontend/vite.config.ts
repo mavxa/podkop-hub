@@ -31,7 +31,7 @@ export default defineConfig({
           }
           const out = spawnSync(
             "../backend/target/debug/podkop-hub",
-            ["import"],
+            [req.headers["x-source"] === "url" ? "fetch" : "import"],
             { input: Buffer.concat(chunks), maxBuffer: 2097152 },
           );
           res.writeHead(out.status === 0 ? 200 : 400).end(out.stdout || "{}");
