@@ -1,0 +1,131 @@
+use crate::{Result, V, feed, json, parse};
+use std::{
+    fs::{self, DirBuilder, File, OpenOptions},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+const ROOT: &str = "/etc/podkop-hub";
+
+fn valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 48
+        && name.trim() == name
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+}
+fn read(path: &Path) -> Result<V> {
+    let data = fs::read(path).map_err(|_| "missing")?;
+    serde_json::from_slice(&data).map_err(|_| "storage")
+}
+fn save(path: &Path, url: &str, body: &str, usage: V, before: usize) -> Result<V> {
+    let nodes = parse(body)?;
+    if nodes.len() * 2 < before
+        || !nodes
+            .iter()
+            .any(|n| n["enabled"] == true || n["reason"] == "unverified")
+    {
+        return Err("loss");
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "time")?
+        .as_secs();
+    let summary = json!({"name":path.file_stem().and_then(|s|s.to_str()),"count":nodes.len(),"updated":now,"usage":usage});
+    let tmp = path.with_extension("tmp");
+    let mut file = OpenOptions::new()
+        .mode(0o600)
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&tmp)
+        .map_err(|_| "storage")?;
+    let data = json!({"url":url,"body":body,"summary":summary});
+    let result = file
+        .write_all(data.to_string().as_bytes())
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+        return Err("storage");
+    }
+    Ok(summary)
+}
+pub fn run(method: &str, request: &V) -> Result<V> {
+    let dir = Path::new(ROOT);
+    if !dir.exists() {
+        if method == "list_sources" {
+            return Ok(json!({"sources":[]}));
+        }
+        DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| "storage")?
+    }
+    let lock = File::open(dir).map_err(|_| "storage")?;
+    lock.try_lock().map_err(|_| "busy")?;
+    let mut files = fs::read_dir(dir)
+        .map_err(|_| "storage")?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|s| s == "json"))
+        .collect::<Vec<_>>();
+    if method == "list_sources" {
+        files.sort();
+        let mut list = Vec::new();
+        for path in files {
+            list.push(read(&path)?["summary"].take())
+        }
+        return Ok(json!({"sources":list}));
+    }
+    let name = request["name"]
+        .as_str()
+        .filter(|s| valid(s))
+        .ok_or("name")?;
+    let path = dir.join(format!("{name}.json"));
+    if method == "save_source" {
+        if path.exists() || files.len() >= 8 {
+            return Err("exists or limit");
+        }
+        let url = request["url"].as_str().ok_or("url")?;
+        let (body, usage) = feed::download(url)?;
+        return save(&path, url, &body, usage, 0);
+    }
+    let stored = read(&path)?;
+    match method {
+        "read_source" => Ok(json!({"nodes":parse(stored["body"].as_str().ok_or("storage")?)?})),
+        "remove_source" => {
+            fs::remove_file(path).map_err(|_| "storage")?;
+            Ok(json!({"removed":true}))
+        }
+        "refresh_source" => {
+            let url = stored["url"].as_str().ok_or("storage")?;
+            let before = stored["summary"]["count"].as_u64().ok_or("storage")? as usize;
+            let (body, usage) = feed::download(url)?;
+            save(&path, url, &body, usage, before)
+        }
+        _ => Err("method"),
+    }
+}
+#[test]
+fn protects_previous_cache() {
+    use std::os::unix::fs::PermissionsExt;
+    assert!(!valid("../bad"));
+    assert!(valid("Мой VPN"));
+    let dir = std::env::temp_dir().join(format!("podkop-hub-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let p = dir.join("Test.json");
+    let body = include_str!("../../tests/xray.json");
+    let info = save(&p, "private", body, json!({}), 0).unwrap();
+    assert!(!info.to_string().contains("private"));
+    assert_eq!(
+        fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(save(&p, "other", body, json!({}), 5).is_err());
+    assert_eq!(read(&p).unwrap()["url"], "private");
+    fs::remove_file(p).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

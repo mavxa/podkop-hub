@@ -4,6 +4,13 @@
 
 return view.extend({
   render: function() {
+    window.hubSources = {
+      list: rpc.declare({object: "podkop-hub", method: "list_sources", reject: true}),
+      save: rpc.declare({object: "podkop-hub", method: "save_source", params:["name","url"], reject: true}),
+      read: rpc.declare({object: "podkop-hub", method: "read_source", params:["name"], reject: true}),
+      refresh: rpc.declare({object: "podkop-hub", method: "refresh_source", params:["name"], reject: true}),
+      remove: rpc.declare({object: "podkop-hub", method: "remove_source", params:["name"], reject: true})
+    };
     window.podkopPreview = rpc.declare({object: "podkop-hub", method: "preview_source", params: ["url"], reject: true});
     window.podkopRead = rpc.declare({
       object: 'podkop-hub', method: 'list_servers', reject: true

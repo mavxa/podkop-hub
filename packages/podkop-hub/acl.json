@@ -1,7 +1,7 @@
 {
   "luci-app-podkop-hub": {
     "description": "Read Podkop Hub server status",
-    "read": { "ubus": { "podkop-hub": ["list_servers"] } },
-    "write": { "ubus": { "podkop-hub": ["preview_source"] } }
+    "read": { "ubus": { "podkop-hub": ["list_servers","list_sources","read_source"] } },
+    "write": { "ubus": { "podkop-hub": ["preview_source","save_source","refresh_source","remove_source"] } }
   }
 }

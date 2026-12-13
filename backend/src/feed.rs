@@ -1,4 +1,4 @@
-use crate::{LIMIT, Result};
+use crate::{LIMIT, Result, V, json};
 use std::{
     io::Write,
     net::{Ipv4Addr, ToSocketAddrs},
@@ -36,7 +36,7 @@ fn endpoint(raw: &str) -> Result<Url> {
     }
     Ok(u)
 }
-pub fn download(raw: &str) -> Result<String> {
+pub fn download(raw: &str) -> Result<(String, V)> {
     let url = endpoint(raw)?;
     let host = url.domain().ok_or("host")?;
     let ip = (host, 443)
@@ -64,7 +64,7 @@ pub fn download(raw: &str) -> Result<String> {
             "--max-filesize",
             &LIMIT.to_string(),
             "--write-out",
-            "%{http_code}",
+            "\n%{http_code}:%header{subscription-userinfo}",
             "--config",
             "-",
         ])
@@ -78,12 +78,22 @@ pub fn download(raw: &str) -> Result<String> {
         "resolve = \"{host}:443:{ip}\"\nurl = \"{url}\""
     );
     let out = child.wait_with_output().map_err(|_| "fetch")?;
-    if written.is_err() || !out.status.success() || !out.stdout.ends_with(b"200") {
+    if written.is_err() || !out.status.success() {
         return Err("fetch");
     }
-    let mut data = out.stdout;
-    data.truncate(data.len() - 3);
-    String::from_utf8(data).map_err(|_| "encoding")
+    let data = String::from_utf8(out.stdout).map_err(|_| "encoding")?;
+    let (body, status) = data.rsplit_once('\n').ok_or("fetch")?;
+    let info = status.strip_prefix("200:").ok_or("fetch")?;
+    let mut usage = json!({});
+    for part in info.split(';') {
+        if let Some((key, value)) = part.trim().split_once('=')
+            && matches!(key, "upload" | "download" | "total" | "expire")
+            && let Ok(n) = value.trim().parse::<u64>()
+        {
+            usage[key] = json!(n)
+        }
+    }
+    Ok((body.to_owned(), usage))
 }
 #[test]
 fn rejects_local_and_config_injection() {
