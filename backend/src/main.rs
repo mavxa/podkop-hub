@@ -1,4 +1,5 @@
 mod feed;
+mod selector;
 mod sources;
 use base64::prelude::*;
 use percent_encoding::percent_decode_str;
@@ -289,6 +290,12 @@ fn live() -> Result<V> {
         n["enabled"] = json!(true);
     }
     let mut active = V::Null;
+    let mut selector = V::Null;
+    let revision = Sha256::digest(raw)
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     if nodes.len() == raw.lines().count()
         && let Ok(output) = Command::new("podkop")
             .args(["clash_api", "get_proxies"])
@@ -296,8 +303,11 @@ fn live() -> Result<V> {
         && let Ok(data) = serde_json::from_slice::<V>(&output.stdout)
     {
         active = attach_status(&mut nodes, &data["proxies"]);
+        selector = data["proxies"]["main-out"]["now"].clone();
     }
-    Ok(json!({"nodes":nodes,"section":"main","active":active}))
+    Ok(
+        json!({"nodes":nodes,"section":"main","active":active,"selector":selector,"revision":revision}),
+    )
 }
 fn attach_status(nodes: &mut [V], proxies: &V) -> V {
     let group = &proxies["main-urltest-out"];
@@ -334,9 +344,10 @@ fn attach_status(nodes: &mut [V], proxies: &V) -> V {
 fn run() -> Result<V> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.first().map(String::as_str) {
+        Some("watchdog") if args.len() == 2 => return selector::watchdog(&args[1]),
         Some("list") => {
             return Ok(
-                json!({"list_servers":{},"preview_source":{"url":"String"},"list_sources":{},"save_source":{"name":"String","url":"String"},"read_source":{"name":"String"},"refresh_source":{"name":"String"},"remove_source":{"name":"String"}}),
+                json!({"list_servers":{},"select":{"id":"String","revision":"String"},"test_latency":{"id":"String","revision":"String"},"confirm":{"token":"String"},"rollback":{"token":"String"},"preview_source":{"url":"String"},"list_sources":{},"save_source":{"name":"String","url":"String"},"read_source":{"name":"String"},"refresh_source":{"name":"String"},"remove_source":{"name":"String"}}),
             );
         }
         Some("call") if args.get(1).map(String::as_str) == Some("list_servers") => return live(),
@@ -355,6 +366,12 @@ fn run() -> Result<V> {
     if args[0] == "fetch" || args[0] == "call" {
         let request: V = serde_json::from_str(&s).map_err(|_| "request")?;
         if args[0] == "call" && args[1] != "preview_source" {
+            if matches!(
+                args[1].as_str(),
+                "select" | "test_latency" | "confirm" | "rollback"
+            ) {
+                return selector::run(&args[1], &request);
+            }
             return sources::run(&args[1], &request);
         }
         let (body, usage) = feed::download(request["url"].as_str().ok_or("url")?)?;
