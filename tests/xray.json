@@ -1,0 +1,1 @@
+{"remarks":"FI Helsinki","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"example.org","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}]},"streamSettings":{"network":"grpc","grpcSettings":{"serviceName":"sample"}}}]}

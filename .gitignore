@@ -1,0 +1,8 @@
+PODKOP*
+
+node_modules/
+target/
+dist/
+*.local
+.env*
+/frontend/public/demo.json
