@@ -20,7 +20,14 @@ fn read(path: &Path) -> Result<V> {
     let data = fs::read(path).map_err(|_| "missing")?;
     serde_json::from_slice(&data).map_err(|_| "storage")
 }
-fn save(path: &Path, url: &str, body: &str, usage: V, before: usize) -> Result<V> {
+fn save(
+    path: &Path,
+    url: &str,
+    body: &str,
+    usage: V,
+    before: usize,
+    device: Option<&str>,
+) -> Result<V> {
     let nodes = parse(body)?;
     if nodes.len() * 2 < before
         || !nodes
@@ -42,7 +49,7 @@ fn save(path: &Path, url: &str, body: &str, usage: V, before: usize) -> Result<V
         .write(true)
         .open(&tmp)
         .map_err(|_| "storage")?;
-    let data = json!({"url":url,"body":body,"summary":summary});
+    let data = json!({"url":url,"device":device,"body":body,"summary":summary});
     let result = file
         .write_all(data.to_string().as_bytes())
         .and_then(|_| file.sync_all())
@@ -91,7 +98,7 @@ pub fn run(method: &str, request: &V) -> Result<V> {
         }
         let url = request["url"].as_str().ok_or("url")?;
         let (body, usage) = feed::download(url)?;
-        return save(&path, url, &body, usage, 0);
+        return save(&path, url, &body, usage, 0, None);
     }
     let stored = read(&path)?;
     match method {
@@ -103,11 +110,12 @@ pub fn run(method: &str, request: &V) -> Result<V> {
         "refresh_source" => {
             let url = stored["url"].as_str().ok_or("storage")?;
             let before = stored["summary"]["count"].as_u64().ok_or("storage")? as usize;
-            let (body, usage) = feed::download(url)?;
+            let device = stored["device"].as_str();
+            let (body, usage) = feed::download_as(url, device)?;
             if stored["body"] == body && stored["summary"]["usage"] == usage {
                 return Ok(stored["summary"].clone());
             }
-            save(&path, url, &body, usage, before)
+            save(&path, url, &body, usage, before, device)
         }
         _ => Err("method"),
     }
@@ -121,13 +129,14 @@ fn protects_previous_cache() {
     fs::create_dir(&dir).unwrap();
     let p = dir.join("Test.json");
     let body = include_str!("../../tests/xray.json");
-    let info = save(&p, "private", body, json!({}), 0).unwrap();
+    let info = save(&p, "private", body, json!({}), 0, Some("sensitive")).unwrap();
     assert!(!info.to_string().contains("private"));
+    assert!(!info.to_string().contains("sensitive"));
     assert_eq!(
         fs::metadata(&p).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert!(save(&p, "other", body, json!({}), 5).is_err());
+    assert!(save(&p, "other", body, json!({}), 5, None).is_err());
     assert_eq!(read(&p).unwrap()["url"], "private");
     fs::remove_file(p).unwrap();
     fs::remove_dir(dir).unwrap();
@@ -161,4 +170,34 @@ pub fn refresh_all() -> Result<V> {
         }
     }
     Ok(json!({"updated":updated,"failed":failed}))
+}
+
+// CLI only. Keep the existing registration bound to the exact original URL.
+pub fn migrate() -> Result<V> {
+    let out = std::process::Command::new("uci")
+        .args(["-q", "get", "obhodiq.main.subscription_url"])
+        .output()
+        .map_err(|_| "uci")?;
+    if !out.status.success() {
+        return Err("source");
+    }
+    let url = std::str::from_utf8(&out.stdout).map_err(|_| "url")?.trim();
+    let device = fs::read_to_string("/etc/obhodiq/device.id").map_err(|_| "device")?;
+    let dir = Path::new(ROOT);
+    if !dir.exists() {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| "storage")?
+    }
+    let lock = File::open(dir).map_err(|_| "storage")?;
+    lock.try_lock().map_err(|_| "busy")?;
+    let path = dir.join("Primary.json");
+    if path.exists() {
+        return Err("exists");
+    }
+    let old = fs::read_to_string("/etc/obhodiq/subscription.raw").map_err(|_| "snapshot")?;
+    let before = parse(&old)?.len();
+    let (body, usage) = feed::download_as(url, Some(device.trim()))?;
+    save(&path, url, &body, usage, before, Some(device.trim()))
 }

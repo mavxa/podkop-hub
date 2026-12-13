@@ -351,6 +351,7 @@ fn attach_status(nodes: &mut [V], proxies: &V) -> V {
 fn run() -> Result<V> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.first().map(String::as_str) {
+        Some("migrate-obhodiq") => return sources::migrate(),
         Some("refresh-all") => return sources::refresh_all(),
         Some("guard") if args.len() == 2 => return apply::recover(Some(&args[1])),
         Some("recover") => return apply::recover(None),

@@ -37,6 +37,17 @@ fn endpoint(raw: &str) -> Result<Url> {
     Ok(u)
 }
 pub fn download(raw: &str) -> Result<(String, V)> {
+    download_as(raw, None)
+}
+pub fn download_as(raw: &str, device: Option<&str>) -> Result<(String, V)> {
+    let mut profile = String::new();
+    if let Some(device) = device {
+        let id = uuid::Uuid::parse_str(device).map_err(|_| "device")?;
+        profile.push_str("user-agent = \"Happ/1.0\"\n");
+        for key in ["X-Hwid", "X-Device-Id", "Device-Id", "Hwid"] {
+            profile.push_str(&format!("header = \"{key}: {id}\"\n"));
+        }
+    }
     let url = endpoint(raw)?;
     let host = url.domain().ok_or("host")?;
     let ip = (host, 443)
@@ -75,7 +86,7 @@ pub fn download(raw: &str) -> Result<(String, V)> {
         .map_err(|_| "curl")?;
     let written = writeln!(
         child.stdin.take().ok_or("stdin")?,
-        "resolve = \"{host}:443:{ip}\"\nurl = \"{url}\""
+        "{profile}resolve = \"{host}:443:{ip}\"\nurl = \"{url}\""
     );
     let out = child.wait_with_output().map_err(|_| "fetch")?;
     if written.is_err() || !out.status.success() {
