@@ -48,6 +48,18 @@ fn link(mut u: url::Url) -> Result<String> {
     }
     Ok(u.into())
 }
+const MASK_WARNING: &[u8] = b"warning: fm (finalmask): the delays of the fragment mask are not applied, a pause of this host is not a link's to set";
+fn valid_diagnostics(stderr: &[u8]) -> bool {
+    stderr.is_empty() || stderr.strip_suffix(b"\n").unwrap_or(stderr) == MASK_WARNING
+}
+#[test]
+fn only_known_mask_warning_is_nonfatal() {
+    assert!(valid_diagnostics(b""));
+    assert!(valid_diagnostics(MASK_WARNING));
+    assert!(!valid_diagnostics(
+        &[MASK_WARNING, b"\nother warning"].concat()
+    ));
+}
 fn check(raw: &str) -> Result<()> {
     let mut child = Command::new("sing-box")
         .args(["tools", "decode-link", "--compact"])
@@ -58,7 +70,7 @@ fn check(raw: &str) -> Result<()> {
         .map_err(|_| "engine")?;
     let write = child.stdin.take().ok_or("stdin")?.write_all(raw.as_bytes());
     let out = child.wait_with_output().map_err(|_| "decode")?;
-    if write.is_err() || !out.status.success() || !out.stderr.is_empty() {
+    if write.is_err() || !out.status.success() || !valid_diagnostics(&out.stderr) {
         return Err("unsupported");
     }
     let decoded: V = serde_json::from_slice(&out.stdout).map_err(|_| "decode")?;
