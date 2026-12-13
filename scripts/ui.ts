@@ -64,6 +64,7 @@ try {
             ],
           }),
           validate: async (_name: string, ids: string) => {
+            if (ids === "custom5") return { error: "busy" };
             const batch = ids.split(",");
             if (batch.length > 8 || batch.includes("a")) throw Error();
             const skipped = batch.filter((id) => id === "2");
@@ -96,6 +97,10 @@ try {
     await page.getByText("Применить +1", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
     await page.getByText("Отменить", { exact: true }).click();
+    await page.getByRole("switch", { name: "URLTest Custom 5" }).click();
+    await page.getByText(/Podkop занят/).waitFor();
+    await page.getByText("Перечитать группу").click();
+    await page.locator(".row").getByText("Custom 6", { exact: true }).waitFor();
     const update = page.getByRole("button", {
       name: "Обновить подписку",
       exact: true,

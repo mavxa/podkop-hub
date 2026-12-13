@@ -77,7 +77,7 @@ declare global {
         name: string,
         ids: string,
         revision: string,
-      ) => Promise<{ accepted: number; skipped: string[] }>;
+      ) => Promise<{ accepted: number; skipped: string[]; error?: string }>;
 
       list: () => Promise<{ sources: Source[] }>;
       read: (name: string) => Promise<Data>;
@@ -298,6 +298,10 @@ function App() {
           part.map((n) => n.id).join(","),
           data.revision,
         );
+        if (result.error) {
+          problem(result.error);
+          return;
+        }
         if (
           !result.skipped ||
           result.skipped.length + result.accepted !== part.length
@@ -421,7 +425,24 @@ function App() {
     apply: boolean;
   } | null>(null);
   const [seconds, tick] = useState(0);
-  const [trialError, problem] = useState(false);
+  const [trialError, problem] = useState<string | boolean>(false);
+  const actionMessage =
+    trialError === "busy"
+      ? t(
+          "Podkop занят. Если уже нажали «Применить», подтвердите или отмените изменения в исходной вкладке. Без подтверждения через 90 секунд сработает откат.",
+          "Podkop is busy. If you clicked Apply, confirm or restore in the original tab. Unconfirmed changes roll back after 90 seconds.",
+        )
+      : trialError === "stale"
+        ? t(
+            "Состав группы изменился или движок запускается. Перечитайте список перед повторной попыткой.",
+            "The group changed or the engine is starting. Reload the list before trying again.",
+          )
+        : trialError === "uncommitted"
+          ? t(
+              "Сначала примените или отмените несохранённые изменения Podkop в LuCI.",
+              "Apply or discard pending Podkop edits in LuCI first.",
+            )
+          : null;
   const selector = window.hubSelector;
   const runtime = !!selector && !imported;
   const automatic = runtime ? data.selector === "main-urltest-out" : !manual;
@@ -465,6 +486,10 @@ function App() {
                 data.revision,
               )
             : await selector.start(id, data.revision);
+        if ("error" in res && typeof res.error === "string") {
+          problem(res.error);
+          return;
+        }
         if (!res.token) throw Error();
         tick(res.seconds);
         stage({
@@ -844,9 +869,22 @@ function App() {
         )}
         {trialError && !preview && (
           <aside role="alert">
-            {t(
-              "Проверьте соединение и обновите группу Podkop. После перезапуска дождитесь готовности движка перед подтверждением.",
-              "Check connectivity and reload the Podkop group. Wait for the engine to restart before confirming.",
+            {actionMessage ??
+              t(
+                "Проверьте соединение и обновите группу Podkop. После перезапуска дождитесь готовности движка перед подтверждением.",
+                "Check connectivity and reload the Podkop group. Wait for the engine to restart before confirming.",
+              )}
+            {!trial && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  cancel();
+                  void refresh();
+                }}
+              >
+                {t("Перечитать группу", "Reload group")}
+              </button>
             )}
           </aside>
         )}
@@ -1387,10 +1425,11 @@ function App() {
                 </button>
                 {trialError && (
                   <aside role="alert">
-                    {t(
-                      "Применение не удалось. Проверьте конфигурацию и несохранённые изменения.",
-                      "Apply failed. Check configuration and pending edits.",
-                    )}
+                    {actionMessage ??
+                      t(
+                        "Применение не удалось. Проверьте конфигурацию и несохранённые изменения.",
+                        "Apply failed. Check configuration and pending edits.",
+                      )}
                   </aside>
                 )}
               </>

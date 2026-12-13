@@ -32,11 +32,11 @@ return view.extend({
     requestAnimationFrame(function() {
       const script = document.createElement('script');
       script.type = 'module';
-      script.src = base + 'hub.js?v=4';
+      script.src = base + 'hub.js?v=5';
       script.onerror = function() { mount.textContent = _('Unable to load Podkop Hub'); };
       mount.appendChild(script);
     });
-    return E('div', {}, [E('link', {rel:'stylesheet', href:base+'hub.css?v=4'}), mount]);
+    return E('div', {}, [E('link', {rel:'stylesheet', href:base+'hub.css?v=5'}), mount]);
   },
   handleSaveApply: null,
   handleSave: null,
