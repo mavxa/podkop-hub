@@ -201,3 +201,51 @@ pub fn migrate() -> Result<V> {
     let (body, usage) = feed::download_as(url, Some(device.trim()))?;
     save(&path, url, &body, usage, before, Some(device.trim()))
 }
+
+const LABELS: &str = "/etc/podkop-hub/legacy-labels";
+pub fn migrate_labels() -> Result<V> {
+    let raw = fs::read("/etc/obhodiq/servers.json").map_err(|_| "catalog")?;
+    let old: V = serde_json::from_slice(&raw).map_err(|_| "catalog")?;
+    let mut labels = json!({});
+    for entry in old["servers"].as_array().ok_or("catalog")? {
+        let Some(link) = entry["link"].as_str() else {
+            continue;
+        };
+        let Ok(u) = url::Url::parse(link) else {
+            continue;
+        };
+        let row = crate::node(u, entry["name"].as_str().unwrap_or(""))?;
+        if let Some(id) = row["id"].as_str() {
+            labels[id] = json!({"name":row["name"],"region":row["region"],"excluded":entry["excluded"]==true});
+        }
+    }
+    let count = labels.as_object().map_or(0, |m| m.len());
+    if count == 0 {
+        return Err("empty");
+    }
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(LABELS)
+        .map_err(|_| "storage")?;
+    f.write_all(labels.to_string().as_bytes())
+        .and_then(|_| f.sync_all())
+        .map_err(|_| "storage")?;
+    Ok(json!({"count":count}))
+}
+pub fn restore_labels(rows: &mut [V]) {
+    let Ok(labels) = read(Path::new(LABELS)) else {
+        return;
+    };
+    for row in rows {
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        if let Some(name) = labels[id]["name"].as_str() {
+            let region = labels[id]["region"].clone();
+            row["name"] = json!(name);
+            row["region"] = region;
+        }
+    }
+}

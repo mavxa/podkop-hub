@@ -69,6 +69,10 @@ fn node(mut u: Url, name: &str) -> Result<V> {
         transport = "xhttp".into()
     }
     params.insert("type".into(), transport.clone());
+    if params.get("encryption").is_some_and(|s| s == "none") {
+        params.remove("encryption");
+    }
+    params.retain(|_, v| !v.is_empty());
     let reason = if u.scheme() != "vless" {
         Some("protocol")
     } else if u.host_str().is_none()
@@ -297,6 +301,7 @@ fn live() -> Result<V> {
     }
     let raw = std::str::from_utf8(&out.stdout).map_err(|_| "encoding")?;
     let mut nodes = parse(raw)?;
+    sources::restore_labels(&mut nodes);
     for n in &mut nodes {
         n["enabled"] = json!(true);
     }
@@ -351,6 +356,7 @@ fn attach_status(nodes: &mut [V], proxies: &V) -> V {
 fn run() -> Result<V> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.first().map(String::as_str) {
+        Some("migrate-labels") => return sources::migrate_labels(),
         Some("migrate-obhodiq") => return sources::migrate(),
         Some("refresh-all") => return sources::refresh_all(),
         Some("guard") if args.len() == 2 => return apply::recover(Some(&args[1])),
@@ -428,6 +434,10 @@ mod tests {
     #[test]
     fn identity() {
         let id = |s: &str| parse(s).unwrap()[0]["id"].clone();
+        assert_eq!(
+            id(LINK),
+            id(&LINK.replace("#DE", "&encryption=none&sid=#x"))
+        );
         assert_eq!(id(LINK), id(&LINK.replace("#DE", "#New")));
         for (a, b) in [
             ("443", "8443"),
