@@ -125,9 +125,8 @@ fn reload() -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if !cmd.status().map_err(|_| "reload")?.success() {
-        return Err("reload");
-    }
+    // rpcd must return the confirmation token before Podkop finishes reloading.
+    let _reload = cmd.spawn().map_err(|_| "reload")?;
     Ok(())
 }
 pub fn pending() -> bool {
