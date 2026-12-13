@@ -34,6 +34,8 @@ type NodeRow = {
 type Data = {
   nodes: NodeRow[];
   active?: string;
+  selector?: string;
+  revision?: string;
   section: string;
   error?: string;
 };
@@ -50,6 +52,15 @@ type Source = {
 };
 declare global {
   interface Window {
+    hubSelector?: {
+      start: (
+        id: string,
+        revision: string,
+      ) => Promise<{ token: string; seconds: number }>;
+      test: (id: string, revision: string) => Promise<{ ms: number }>;
+      confirm: (token: string) => Promise<{ ok: boolean }>;
+      rollback: (token: string) => Promise<{ ok: boolean }>;
+    };
     hubSources?: {
       list: () => Promise<{ sources: Source[] }>;
       read: (name: string) => Promise<Data>;
@@ -209,6 +220,69 @@ function App() {
       loading(false);
     }
   }
+  const [trial, stage] = useState<{ token: string; end: number } | null>(null);
+  const [seconds, tick] = useState(0);
+  const [trialError, problem] = useState(false);
+  const selector = window.hubSelector;
+  const runtime = !!selector && !imported;
+  const automatic = runtime ? data.selector === "main-urltest-out" : !manual;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh reads the current router snapshot
+  useEffect(() => {
+    if (!trial) return;
+    const id = setInterval(() => {
+      const left = Math.max(0, Math.ceil((trial.end - Date.now()) / 1000));
+      tick(left);
+      if (!left) {
+        clearInterval(id);
+        stage(null);
+        void refresh();
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [trial]);
+  async function switchNode(
+    action: "start" | "confirm" | "rollback" | "test",
+    id = "",
+  ) {
+    if (!selector || !data.revision) return;
+    loading(true);
+    problem(false);
+    try {
+      if (action === "test") {
+        const { ms } = await selector.test(id, data.revision);
+        if (!ms) throw Error();
+        set((prev) => ({
+          ...prev,
+          nodes: prev.nodes.map((n) => (n.id === id ? { ...n, ms } : n)),
+        }));
+        return;
+      }
+      if (action === "start") {
+        const res = await selector.start(id, data.revision);
+        if (!res.token) throw Error();
+        tick(res.seconds);
+        stage({ token: res.token, end: Date.now() + res.seconds * 1000 });
+        select("");
+        show(false);
+      } else if (trial) {
+        const res = await selector[action](trial.token);
+        if (!res.ok) throw Error();
+        stage(null);
+      }
+      await refresh();
+    } catch {
+      problem(true);
+    } finally {
+      loading(false);
+    }
+  }
+  function choose(id: string) {
+    if (runtime) {
+      select(id || "auto");
+      problem(false);
+      show(true);
+    } else select(id);
+  }
   const rows = imported ?? data.nodes;
   const enabled = (n: NodeRow) => changes[n.id] ?? n.enabled;
   const group = rows.filter(enabled);
@@ -325,9 +399,7 @@ function App() {
           <strong>
             Podkop <i>Hub</i>
           </strong>
-          <small>
-            {demo ? t("Демо", "Demo") : t("Только чтение", "Read only")}
-          </small>
+          <small>{demo ? t("Демо", "Demo") : "LuCI"}</small>
           <button
             type="button"
             className="push"
@@ -355,6 +427,36 @@ function App() {
             ),
           )}
         </nav>
+        {trial && (
+          <aside className="trial" role="status">
+            <b>
+              {t("До отката", "Rollback in")} · {seconds} s
+            </b>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => switchNode("confirm")}
+            >
+              {t("Подтвердить", "Confirm")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => switchNode("rollback")}
+            >
+              {t("Вернуть", "Restore")}
+            </button>
+          </aside>
+        )}
+        {trialError && !preview && (
+          <aside role="alert">
+            {t(
+              "Действие не удалось. Обновите список и проверьте соединение.",
+              "Action failed. Refresh the list and check connectivity.",
+            )}
+          </aside>
+        )}
         {error && (
           <aside role="alert">
             {msg}
@@ -401,17 +503,23 @@ function App() {
                 <div>
                   <button
                     type="button"
-                    disabled={!demo && !imported}
-                    aria-pressed={!manual}
-                    onClick={() => select("")}
+                    disabled={
+                      runtime && (!active || busy || !!trial || automatic)
+                    }
+                    aria-pressed={automatic}
+                    onClick={() => choose("")}
                   >
                     {t("Авто", "Auto")}
                   </button>
                   <button
                     type="button"
-                    disabled={(!demo && !imported) || !group.length}
-                    aria-pressed={!!manual}
-                    onClick={() => select(group[0]?.id)}
+                    disabled={
+                      !group.length || (runtime && (!active || busy || !!trial))
+                    }
+                    aria-pressed={!automatic}
+                    onClick={() =>
+                      choose(runtime ? (data.active ?? "") : group[0].id)
+                    }
                   >
                     {t("Вручную", "Manual")}
                   </button>
@@ -485,8 +593,10 @@ function App() {
                   <button
                     type="button"
                     className="name"
-                    disabled={(!demo && !imported) || !enabled(n)}
-                    onClick={() => select(n.id)}
+                    disabled={
+                      !enabled(n) || (runtime && (!active || !!trial || busy))
+                    }
+                    onClick={() => choose(n.id)}
                   >
                     <span>{flag(n.region)}</span>
                     <b>{n.name}</b>
@@ -505,7 +615,21 @@ function App() {
                           : ""
                     }
                   >
-                    {n.reason ? reasons[n.reason] : delay(n)}
+                    {runtime ? (
+                      <button
+                        type="button"
+                        className="probe"
+                        disabled={busy || !active || !!trial}
+                        aria-label={t("Проверить ", "Check ") + n.name}
+                        onClick={() => switchNode("test", n.id)}
+                      >
+                        {n.ms == null ? t("Проверить", "Test") : delay(n)}
+                      </button>
+                    ) : n.reason ? (
+                      reasons[n.reason]
+                    ) : (
+                      delay(n)
+                    )}
                   </span>
                   <input
                     type="checkbox"
@@ -774,6 +898,32 @@ function App() {
             <p>
               {selected?.name ?? "URLTest"} · {group.length}
             </p>
+            {runtime && manual && (
+              <>
+                <p>
+                  {t(
+                    "Переключить main на 60 секунд. Подтвердите выбор после проверки связи, иначе Hub вернёт предыдущий режим.",
+                    "Try this selection for 60 seconds. Confirm connectivity or Hub will restore the previous selection.",
+                  )}
+                </p>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => switchNode("start", manual)}
+                >
+                  {t("Переключить", "Switch")}
+                </button>
+                {trialError && (
+                  <aside role="alert">
+                    {t(
+                      "Не удалось переключить. Проверьте задержку и обновите список.",
+                      "Switch failed. Test latency and refresh.",
+                    )}
+                  </aside>
+                )}
+              </>
+            )}
             {(!group.length || removed.length > old.size / 2) && (
               <aside role="alert">
                 {t(
@@ -793,12 +943,14 @@ function App() {
                 ))}
               </details>
             ))}
-            <p>
-              {t(
-                "Предпросмотр без записи на роутер.",
-                "Preview only. No router changes.",
-              )}
-            </p>
+            {!(runtime && manual) && (
+              <p>
+                {t(
+                  "Предпросмотр без записи на роутер.",
+                  "Preview only. No router changes.",
+                )}
+              </p>
+            )}
             <button type="button" onClick={cancel}>
               {t("Отменить изменения", "Discard changes")}
             </button>

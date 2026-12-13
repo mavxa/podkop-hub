@@ -501,3 +501,25 @@
 #podkop-hub .ph .saved button {
   margin: 0;
 }
+#podkop-hub .ph .probe {
+  padding: 4px 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  text-decoration: underline dotted;
+  text-underline-offset: 4px;
+}
+#podkop-hub .ph .trial {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  padding: 12px;
+  background: var(--card);
+  border-radius: 12px;
+  border: 1px solid var(--warn);
+}

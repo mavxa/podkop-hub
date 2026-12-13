@@ -4,6 +4,12 @@
 
 return view.extend({
   render: function() {
+    window.hubSelector = {
+      start: rpc.declare({object: "podkop-hub",method:"select",params:["id","revision"],reject:true}),
+      test: rpc.declare({object: "podkop-hub",method:"test_latency",params:["id","revision"],reject:true}),
+      confirm: rpc.declare({object: "podkop-hub",method:"confirm",params:["token"],reject:true}),
+      rollback: rpc.declare({object: "podkop-hub",method:"rollback",params:["token"],reject:true})
+    };
     window.hubSources = {
       list: rpc.declare({object: "podkop-hub", method: "list_sources", reject: true}),
       save: rpc.declare({object: "podkop-hub", method: "save_source", params:["name","url"], reject: true}),
