@@ -4,9 +4,9 @@
   "workspaces": ["frontend"],
   "scripts": {
     "demo": "bun scripts/demo.ts",
-    "dev": "bun run demo && cd frontend && vite",
-    "typecheck": "cd frontend && tsc --noEmit",
-    "build": "bun run typecheck && cd frontend && vite build",
+    "dev": "bun run demo && cd frontend && bun run vite",
+    "typecheck": "cd frontend && bun run tsc --noEmit",
+    "build": "bun run typecheck && cd frontend && bun run vite build",
     "lint": "biome lint frontend/src scripts",
     "test:ui": "bun scripts/ui.ts"
   },

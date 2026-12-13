@@ -1,0 +1,580 @@
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  Activity,
+  ArrowUpDown,
+  Check,
+  ChevronRight,
+  CloudDownload,
+  Globe2,
+  Layers3,
+  LoaderCircle,
+  Moon,
+  Network,
+  RefreshCw,
+  Search,
+  Server,
+  Settings2,
+  Sun,
+  X,
+} from "lucide-react";
+import "./style.css";
+
+type NodeRow = {
+  id: string;
+  name: string;
+  transport: string;
+  region: string;
+  source: string;
+  protocol: string;
+  ms?: number | null;
+  enabled: boolean;
+  reason: string | null;
+};
+type Data = {
+  nodes: NodeRow[];
+  active?: string;
+  section: string;
+  error?: string;
+};
+declare global {
+  interface Window {
+    podkopRead?: () => Promise<Data>;
+  }
+}
+const read = window.podkopRead;
+const demo = !read;
+function flag(code: string) {
+  return code.length === 2 ? (
+    String.fromCodePoint(...[...code].map((c) => 127397 + c.charCodeAt(0)))
+  ) : (
+    <Globe2 size={18} />
+  );
+}
+function App() {
+  const [en, language] = useState(
+    document.documentElement.lang.startsWith("en"),
+  );
+  const t = (ru: string, eng: string) => (en ? eng : ru);
+  const [dark, theme] = useState(
+    matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  const [data, set] = useState<Data>({ nodes: [], section: "main" });
+  const [busy, loading] = useState(true),
+    [error, fail] = useState(""),
+    [page, go] = useState(0);
+  const [q, query] = useState(""),
+    [region, country] = useState(""),
+    [type, transport] = useState(""),
+    [source, provider] = useState(""),
+    [state, status] = useState("");
+  const [sort, order] = useState(0),
+    [manual, select] = useState(""),
+    [changes, edit] = useState<Record<string, boolean>>({}),
+    [preview, show] = useState(false);
+  const [imported, record] = useState<NodeRow[] | null>(null);
+  async function refresh() {
+    loading(true);
+    fail("");
+    try {
+      const result: Data = read
+        ? await read()
+        : await (await fetch("./demo.json")).json();
+      if (!result.nodes) throw Error();
+      set({
+        ...result,
+        nodes: result.nodes.map((n) => ({
+          ...n,
+          source: n.source || "Podkop",
+          enabled: read ? true : n.enabled,
+        })),
+      });
+    } catch (e) {
+      fail(String(e).match(/403|denied/i) ? "access" : "rpc");
+    } finally {
+      loading(false);
+    }
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: initial snapshot
+  useEffect(() => {
+    void refresh();
+  }, []);
+  async function upload(file: File) {
+    loading(true);
+    fail("");
+    try {
+      if (file.size > 2097152) throw Error();
+      const res = await fetch("/hub-import", {
+        method: "POST",
+        headers: { "X-Hub": "local" },
+        body: file,
+      });
+      if (!res.ok) throw Error();
+      const { nodes } = await res.json();
+      if (!nodes?.length) throw Error();
+      record(nodes.map((n: NodeRow) => ({ ...n, source: "Local" })));
+      go(0);
+      reset();
+      select("");
+      edit({});
+      show(true);
+    } catch {
+      fail("import");
+    } finally {
+      loading(false);
+    }
+  }
+  const rows = imported ?? data.nodes;
+  const enabled = (n: NodeRow) => changes[n.id] ?? n.enabled;
+  const group = rows.filter(enabled);
+  const old = new Set(data.nodes.filter((n) => n.enabled).map((n) => n.id)),
+    next = new Set(group.map((n) => n.id));
+  const added = group.filter((n) => !old.has(n.id)),
+    removed = data.nodes.filter((n) => old.has(n.id) && !next.has(n.id));
+  const active = data.nodes.find((n) => n.id === data.active);
+  const selected = rows.find((n) => n.id === manual);
+  const diff = added.length + removed.length;
+  const delay = (n: NodeRow) =>
+    n.ms == null
+      ? "—"
+      : n.ms < 0
+        ? t("Таймаут", "Timeout")
+        : n.ms + t(" мс", " ms");
+  const latency = (n: NodeRow) => (n.ms != null && n.ms >= 0 ? n.ms : Infinity);
+  const reasons: Record<string, string> = {
+    unverified: t("Нужна проверка", "Unverified"),
+    extra: "extra JSON",
+    reality: "Reality",
+    protocol: t("Протокол", "Protocol"),
+    invalid: t("Ошибка", "Invalid"),
+    transport: t("Транспорт", "Transport"),
+    security: "TLS",
+  };
+  const options = (key: "region" | "transport" | "source") =>
+    [...new Set(rows.map((n) => n[key]).filter(Boolean))].sort();
+  const filtered = rows.filter(
+    (n) =>
+      (!q || n.name.toLowerCase().includes(q.toLowerCase())) &&
+      (!region || region === n.region) &&
+      (!type || n.transport === type) &&
+      (!source || source === n.source) &&
+      (!state ||
+        (state === "on"
+          ? enabled(n)
+          : state === "up"
+            ? latency(n) !== Infinity
+            : state === "down"
+              ? n.ms === -1
+              : !!n.reason)),
+  );
+  if (sort)
+    filtered.sort((a, b) =>
+      latency(a) === Infinity || latency(b) === Infinity
+        ? latency(a) - latency(b)
+        : sort * (latency(a) - latency(b)),
+    );
+  function reset() {
+    query("");
+    country("");
+    transport("");
+    provider("");
+    status("");
+  }
+  function cancel() {
+    edit({});
+    select("");
+    record(null);
+    show(false);
+    reset();
+  }
+  const tabs = [
+    t("Серверы", "Servers"),
+    t("Подписки", "Subscriptions"),
+    t("Маршрутизация", "Routing"),
+    t("Диагностика", "Diagnostics"),
+    t("Настройки", "Settings"),
+  ];
+  const msg =
+    error === "import"
+      ? t(
+          "Не удалось прочитать подписку. Список сохранён.",
+          "Import failed. List preserved.",
+        )
+      : error === "access"
+        ? t("Нет доступа", "Access denied")
+        : t(
+            "Ошибка подключения. Данные могут устареть.",
+            "RPC error. Data may be stale.",
+          );
+  const filter = (
+    label: string,
+    key: "region" | "transport" | "source",
+    value: string,
+    fn: (v: string) => void,
+  ) => (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(e) => fn(e.target.value)}
+    >
+      <option value="">{label}</option>
+      {options(key).map((v) => (
+        <option key={v} value={v}>
+          {key === "region" ? flag(v) : null}{" "}
+          {key === "transport" ? v.toUpperCase() : v}
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <div className={dark ? "ph night" : "ph"} lang={en ? "en" : "ru"}>
+      <div className="wrap">
+        <header>
+          <span className="logo">
+            <Layers3 />
+          </span>
+          <strong>
+            Podkop <i>Hub</i>
+          </strong>
+          <small>
+            {demo ? t("Демо", "Demo") : t("Только чтение", "Read only")}
+          </small>
+          <button
+            type="button"
+            className="push"
+            onClick={() => theme(!dark)}
+            aria-label={t("Тема", "Theme")}
+          >
+            {dark ? <Sun /> : <Moon />}
+          </button>
+        </header>
+        <nav>
+          {[Server, CloudDownload, Network, Activity, Settings2].map(
+            (Icon, i) => (
+              <button
+                type="button"
+                key={tabs[i]}
+                aria-current={page === i ? "page" : undefined}
+                onClick={() => go(i)}
+              >
+                <Icon />
+                {tabs[i]}
+              </button>
+            ),
+          )}
+        </nav>
+        {error && (
+          <aside role="alert">
+            {msg}
+            <button type="button" onClick={refresh}>
+              {t("Повторить", "Retry")}
+            </button>
+          </aside>
+        )}
+        {busy && (
+          <p role="status">
+            <LoaderCircle className="animate-spin" />{" "}
+            {t("Загрузка…", "Loading…")}
+          </p>
+        )}
+        {page === 0 ? (
+          <>
+            <section className="hero">
+              <div>
+                <small>
+                  <span className="dot" />{" "}
+                  {active
+                    ? t("Активный сервер", "Active server")
+                    : t("Группа Podkop", "Podkop group")}
+                </small>
+                <h1>
+                  {active ? flag(active.region) : <Network />}{" "}
+                  {active?.name ?? data.section}
+                </h1>
+                <span>
+                  {active
+                    ? `${active.protocol} · ${active.transport.toUpperCase()} · ${delay(active)}`
+                    : t("Текущий узел неизвестен", "Current node unknown")}
+                </span>
+              </div>
+              <div className="summary">
+                <small>URLTest</small>
+                <b>
+                  {group.length} <em>/ {rows.length}</em>
+                </b>
+                <small>{t("в группе", "in group")}</small>
+              </div>
+              <div className="mode">
+                <small>{t("План выбора", "Selection preview")}</small>
+                <div>
+                  <button
+                    type="button"
+                    disabled={!demo}
+                    aria-pressed={!manual}
+                    onClick={() => select("")}
+                  >
+                    {t("Авто", "Auto")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!demo || !group.length}
+                    aria-pressed={!!manual}
+                    onClick={() => select(group[0]?.id)}
+                  >
+                    {t("Вручную", "Manual")}
+                  </button>
+                </div>
+              </div>
+            </section>
+            <div className="title">
+              <h2>
+                {tabs[0]} <small>{filtered.length}</small>
+              </h2>
+              <button
+                type="button"
+                className="push"
+                onClick={refresh}
+                disabled={busy}
+              >
+                <RefreshCw />
+                {t("Обновить список", "Refresh list")}
+              </button>
+            </div>
+            <div className="filters">
+              <div className="search">
+                <Search />
+                <input
+                  aria-label={t("Поиск сервера", "Find server")}
+                  id="ph-search"
+                  placeholder={t("Поиск сервера", "Find server")}
+                  value={q}
+                  onChange={(e) => query(e.target.value)}
+                />
+              </div>
+              {filter(t("Все страны", "Countries"), "region", region, country)}
+              {filter(
+                t("Транспорт", "Transport"),
+                "transport",
+                type,
+                transport,
+              )}
+              {filter(t("Источники", "Sources"), "source", source, provider)}
+              <select
+                value={state}
+                aria-label={t("Статус", "Status")}
+                onChange={(e) => status(e.target.value)}
+              >
+                <option value="">{t("Все статусы", "All states")}</option>
+                <option value="on">URLTest</option>
+                <option value="up">{t("Доступны", "Available")}</option>
+                <option value="down">{t("Таймаут", "Timeout")}</option>
+                <option value="issue">{t("Ограничения", "Limited")}</option>
+              </select>
+            </div>
+            <section className="gridbox">
+              <div className="row head">
+                <span>{t("Сервер", "Server")}</span>
+                <span>{t("Источник", "Source")}</span>
+                <span>{t("Протокол", "Protocol")}</span>
+                <button
+                  type="button"
+                  onClick={() => order(sort === 1 ? -1 : 1)}
+                >
+                  {t("Задержка", "Latency")}
+                  <ArrowUpDown />
+                </button>
+                <span>URLTest</span>
+              </div>
+              {filtered.map((n) => (
+                <div
+                  key={n.id}
+                  className={`row ${n.id === manual ? "chosen" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="name"
+                    disabled={!demo || !enabled(n)}
+                    onClick={() => select(n.id)}
+                  >
+                    <span>{flag(n.region)}</span>
+                    <b>{n.name}</b>
+                    {(manual || data.active) === n.id && <Check />}
+                  </button>
+                  <span className="source">{n.source}</span>
+                  <span className="proto">
+                    {n.protocol} <small>{n.transport.toUpperCase()}</small>
+                  </span>
+                  <span
+                    className={
+                      n.reason || n.ms === -1
+                        ? "warn"
+                        : latency(n) < 100
+                          ? "good"
+                          : ""
+                    }
+                  >
+                    {n.reason ? reasons[n.reason] : delay(n)}
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-checked={enabled(n)}
+                    aria-label={`URLTest ${n.name}`}
+                    checked={enabled(n)}
+                    disabled={!demo || !!n.reason}
+                    onChange={(e) => {
+                      edit({ ...changes, [n.id]: e.target.checked });
+                      if (n.id === manual) select("");
+                    }}
+                  />
+                </div>
+              ))}
+              {!filtered.length && !busy && (
+                <p>
+                  {rows.length
+                    ? t("Ничего не найдено", "No matches")
+                    : t("Пустая подписка", "Empty subscription")}{" "}
+                  <button type="button" onClick={reset}>
+                    {t("Сбросить", "Reset")}
+                  </button>
+                </p>
+              )}
+            </section>
+          </>
+        ) : (
+          <section className="panel">
+            <h2>{tabs[page]}</h2>
+            {page === 1 ? (
+              <>
+                {options("source").map((s) => (
+                  <p key={s}>
+                    {s} · {rows.filter((n) => n.source === s).length}
+                  </p>
+                ))}
+                {demo && import.meta.env.DEV && (
+                  <label>
+                    {t(
+                      "Локальный предпросмотр файла вместо демо",
+                      "Preview file in place of demo",
+                    )}
+                    <input
+                      type="file"
+                      disabled={busy || !!diff || !!manual || !!imported}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void upload(f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                )}
+              </>
+            ) : page === 2 ? (
+              <>
+                <p>
+                  Podkop / {data.section} · URLTest · {group.length}
+                </p>
+                <button type="button" onClick={() => show(true)}>
+                  {t("Предпросмотр", "Preview")}
+                </button>
+              </>
+            ) : page === 3 ? (
+              <>
+                <p>
+                  {demo ? "Demo · JSON" : "LuCI · rpcd"} ·{" "}
+                  {error ? msg : rows.length}
+                </p>
+                {Object.entries(reasons).map(
+                  ([k, v]) =>
+                    rows.some((n) => n.reason === k) && (
+                      <p key={k}>
+                        {v} · {rows.filter((n) => n.reason === k).length}
+                      </p>
+                    ),
+                )}
+              </>
+            ) : (
+              <>
+                <button type="button" onClick={() => language(!en)}>
+                  {en ? "Русский" : "English"}
+                </button>
+                <button type="button" onClick={() => theme(!dark)}>
+                  {dark ? t("Светлая", "Light") : t("Тёмная", "Dark")}
+                </button>
+              </>
+            )}
+          </section>
+        )}
+        {(diff > 0 || manual || imported) && (
+          <footer>
+            <b>
+              +{added.length} / −{removed.length}
+            </b>
+            <button type="button" onClick={cancel}>
+              {t("Отменить", "Cancel")}
+            </button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => show(true)}
+            >
+              {t("Предпросмотр", "Preview")}
+              <ChevronRight />
+            </button>
+          </footer>
+        )}
+        {preview && (
+          <dialog
+            ref={(el) => {
+              if (el && !el.open) el.showModal();
+            }}
+            onCancel={() => show(false)}
+          >
+            <button
+              type="button"
+              className="close"
+              aria-label={t("Закрыть", "Close")}
+              onClick={() => show(false)}
+            >
+              <X />
+            </button>
+            <h2>Podkop / {data.section}</h2>
+            <p>
+              {selected?.name ?? "URLTest"} · {group.length}
+            </p>
+            {(!group.length || removed.length > old.size / 2) && (
+              <aside role="alert">
+                {t(
+                  "Будет удалена большая часть группы или все серверы.",
+                  "Most or all servers would be removed.",
+                )}
+              </aside>
+            )}
+            {[added, removed].map((list, i) => (
+              <details key={i ? "remove" : "add"}>
+                <summary>
+                  {i ? t("Удалить", "Remove") : t("Добавить", "Add")} ·{" "}
+                  {list.length}
+                </summary>
+                {list.map((n) => (
+                  <p key={n.id}>{n.name}</p>
+                ))}
+              </details>
+            ))}
+            <p>
+              {t(
+                "Предпросмотр без записи на роутер.",
+                "Preview only. No router changes.",
+              )}
+            </p>
+            <button type="button" onClick={cancel}>
+              {t("Отменить изменения", "Discard changes")}
+            </button>
+          </dialog>
+        )}
+      </div>
+    </div>
+  );
+}
+const root = document.getElementById("podkop-hub");
+if (root) createRoot(root).render(<App />);

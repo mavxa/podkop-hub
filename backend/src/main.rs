@@ -247,8 +247,53 @@ fn live() -> Result<V> {
     if !out.status.success() {
         return Err("section");
     }
-    let nodes = parse(std::str::from_utf8(&out.stdout).map_err(|_| "encoding")?)?;
-    Ok(json!({"nodes":nodes,"section":"main"}))
+    let raw = std::str::from_utf8(&out.stdout).map_err(|_| "encoding")?;
+    let mut nodes = parse(raw)?;
+    for n in &mut nodes {
+        n["enabled"] = json!(true);
+    }
+    let mut active = V::Null;
+    if nodes.len() == raw.lines().count()
+        && let Ok(output) = Command::new("podkop")
+            .args(["clash_api", "get_proxies"])
+            .output()
+        && let Ok(data) = serde_json::from_slice::<V>(&output.stdout)
+    {
+        active = attach_status(&mut nodes, &data["proxies"]);
+    }
+    Ok(json!({"nodes":nodes,"section":"main","active":active}))
+}
+fn attach_status(nodes: &mut [V], proxies: &V) -> V {
+    let group = &proxies["main-urltest-out"];
+    let Some(tags) = group["all"].as_array() else {
+        return V::Null;
+    };
+    if tags.len() != nodes.len()
+        || tags
+            .iter()
+            .enumerate()
+            .any(|(i, tag)| tag != &format!("main-{}-out", i + 1))
+    {
+        return V::Null;
+    }
+    let mut current = &proxies["main-out"]["now"];
+    if current == "main-urltest-out" {
+        current = &group["now"];
+    }
+    let mut active = V::Null;
+    for (node, tag) in nodes.iter_mut().zip(tags) {
+        if tag == current {
+            active = node["id"].clone();
+        }
+        if let Some(ms) = proxies[tag.as_str().unwrap()]["history"]
+            .as_array()
+            .and_then(|h| h.last())
+            .and_then(|v| v["delay"].as_u64())
+        {
+            node["ms"] = if ms == 0 { json!(-1) } else { json!(ms) };
+        }
+    }
+    active
 }
 fn run() -> Result<V> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
