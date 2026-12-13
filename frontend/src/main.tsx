@@ -164,6 +164,7 @@ function App() {
         : n.ms + t(" мс", " ms");
   const latency = (n: NodeRow) => (n.ms != null && n.ms >= 0 ? n.ms : Infinity);
   const reasons: Record<string, string> = {
+    chain: t("Цепочка","Chain"),
     unverified: t("Нужна проверка", "Unverified"),
     extra: "extra JSON",
     reality: "Reality",

@@ -110,6 +110,9 @@ fn node(mut u: Url, name: &str) -> Result<V> {
     )
 }
 fn xray(item: &V) -> Result<V> {
+    let multiple = item["outbounds"]
+        .as_array()
+        .is_some_and(|a| a.iter().filter(|o| o["protocol"] == "vless").count() > 1);
     let out = item["outbounds"]
         .as_array()
         .and_then(|a| a.iter().find(|o| o["protocol"] == "vless"))
@@ -123,7 +126,11 @@ fn xray(item: &V) -> Result<V> {
     let net = stream["network"].as_str().unwrap_or("tcp");
     let security = stream["security"].as_str().unwrap_or("none");
     let tls = &stream[format!("{security}Settings")];
-    let opts = &stream[format!("{net}Settings")];
+    let opts = if net == "splithttp" && stream["splithttpSettings"].is_null() {
+        &stream["xhttpSettings"]
+    } else {
+        &stream[format!("{net}Settings")]
+    };
     let mut u = Url::parse("vless://localhost").unwrap();
     u.set_host(Some(server["address"].as_str().ok_or("address")?))
         .map_err(|_| "address")?;
@@ -149,6 +156,8 @@ fn xray(item: &V) -> Result<V> {
             ("host", &opts["host"]),
             ("mode", &opts["mode"]),
             ("serviceName", &opts["serviceName"]),
+            ("authority", &opts["authority"]),
+            ("spx", &tls["spiderX"]),
         ] {
             if let Some(v) = value.as_str() {
                 q.append_pair(key, v);
@@ -173,13 +182,38 @@ fn xray(item: &V) -> Result<V> {
             );
         }
     }
-    node(
+    let mut row = node(
         u,
         item["remarks"]
             .as_str()
             .or(out["tag"].as_str())
             .unwrap_or(""),
-    )
+    )?;
+    if multiple
+        || !out["proxySettings"]["tag"].is_null()
+        || !stream["sockopt"]["dialerProxy"].is_null()
+        || server["users"].as_array().is_some_and(|a| a.len() > 1)
+        || out["settings"]["vnext"]
+            .as_array()
+            .is_some_and(|a| a.len() > 1)
+    {
+        row["reason"] = json!("chain");
+        row["enabled"] = json!(false);
+        // Keep a chained profile distinct from an equivalent standalone first hop.
+        let digest = Sha256::digest(if item["outbounds"].is_null() {
+            out.to_string()
+        } else {
+            item["outbounds"].to_string()
+        });
+        row["id"] = json!(
+            digest
+                .iter()
+                .take(12)
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+    }
+    Ok(row)
 }
 fn parse(input: &str) -> Result<Vec<V>> {
     let s = input.trim().trim_start_matches('\u{feff}').trim();
@@ -368,6 +402,24 @@ mod tests {
         let data = parse(&BASE64_STANDARD.encode(LINK)).unwrap();
         assert_eq!(data, parse(LINK).unwrap());
         assert!(!json!(data).to_string().contains("example"));
+    }
+    #[test]
+    fn chain_is_not_a_single_server() {
+        let mut v: V = serde_json::from_str(include_str!("../../tests/xray.json")).unwrap();
+        let first = v["outbounds"][0].clone();
+        v["outbounds"].as_array_mut().unwrap().push(first);
+        let row = xray(&v).unwrap();
+        assert_eq!(row["reason"], "chain");
+        assert_eq!(row["enabled"], false);
+    }
+    #[test]
+    fn matches_only_ordered_tags() {
+        let mut nodes = vec![json!({"id":"a"}), json!({"id":"b"})];
+        let mut api = json!({"main-out":{"now":"main-urltest-out"},"main-urltest-out":{"now":"main-2-out","all":["main-1-out","main-2-out"]},"main-2-out":{"history":[{"delay":0}]}});
+        assert_eq!(attach_status(&mut nodes, &api), "b");
+        assert_eq!(nodes[1]["ms"], -1);
+        api["main-urltest-out"]["all"] = json!(["main-2-out", "main-1-out"]);
+        assert_eq!(attach_status(&mut nodes, &api), V::Null);
     }
     #[test]
     fn formats() {
