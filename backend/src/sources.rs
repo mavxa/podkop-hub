@@ -8,6 +8,47 @@ use std::{
 };
 const ROOT: &str = "/etc/podkop-hub";
 
+const MANUAL: &str = "@manual";
+fn source_path(name: &str) -> Result<std::path::PathBuf> {
+    if name == MANUAL {
+        return Ok(Path::new(ROOT).join(".manual"));
+    }
+    if !valid(name) {
+        return Err("name");
+    }
+    Ok(Path::new(ROOT).join(format!("{name}.json")))
+}
+fn manual_body(old: &str, input: &str, remove: Option<&str>) -> Result<String> {
+    if remove.is_none() && (input.trim().is_empty() || input.len() > 65536) {
+        return Err("keys");
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut links = Vec::new();
+    for raw in old
+        .lines()
+        .chain(input.lines())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !raw.starts_with("vless://") || raw.len() > 16384 || raw.chars().any(char::is_control) {
+            return Err("invalid VLESS");
+        }
+        let u = url::Url::parse(raw).map_err(|_| "invalid VLESS")?;
+        let row = crate::node(u.clone(), u.fragment().unwrap_or(""))?;
+        if !row["reason"].is_null() && row["reason"] != "unverified" {
+            return Err("unsupported");
+        }
+        let id = row["id"].as_str().ok_or("id")?;
+        if Some(id) != remove && ids.insert(id.to_owned()) {
+            links.push(raw)
+        }
+    }
+    let body = links.join("\n");
+    if body.len() > crate::LIMIT as usize || links.len() > 2000 {
+        return Err("limit");
+    }
+    Ok(body)
+}
 fn valid(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 48
@@ -40,7 +81,8 @@ fn save(
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "time")?
         .as_secs();
-    let summary = json!({"name":path.file_stem().and_then(|s|s.to_str()),"count":nodes.len(),"updated":now,"usage":usage});
+    let manual = path.file_name().is_some_and(|s| s == ".manual");
+    let summary = json!({"manual":manual,"name":if manual{Some(MANUAL)}else{path.file_stem().and_then(|s|s.to_str())},"count":nodes.len(),"updated":now,"usage":usage});
     let tmp = path.with_extension("tmp");
     let mut file = OpenOptions::new()
         .mode(0o600)
@@ -81,17 +123,43 @@ pub fn run(method: &str, request: &V) -> Result<V> {
         .collect::<Vec<_>>();
     if method == "list_sources" {
         files.sort();
+        let manual = source_path(MANUAL)?;
+        if manual.exists() {
+            files.push(manual)
+        }
         let mut list = Vec::new();
         for path in files {
             list.push(read(&path)?["summary"].take())
         }
         return Ok(json!({"sources":list}));
     }
-    let name = request["name"]
-        .as_str()
-        .filter(|s| valid(s))
-        .ok_or("name")?;
-    let path = dir.join(format!("{name}.json"));
+    if matches!(method, "add_keys" | "remove_key") {
+        let path = source_path(MANUAL)?;
+        let old = if path.exists() {
+            stored(MANUAL)?
+        } else {
+            String::new()
+        };
+        let (input, remove) = if method == "add_keys" {
+            (request["keys"].as_str().ok_or("keys")?, None)
+        } else {
+            ("", Some(request["id"].as_str().ok_or("id")?))
+        };
+        let body = manual_body(&old, input, remove)?;
+        if body.is_empty() {
+            fs::remove_file(path).map_err(|_| "storage")?;
+            return Ok(json!({"count":0}));
+        }
+        if old == body {
+            return Ok(read(&path)?["summary"].take());
+        }
+        return save(&path, "", &body, json!({}), 0, None);
+    }
+    let name = request["name"].as_str().ok_or("name")?;
+    if name == MANUAL && method != "read_source" {
+        return Err("manual");
+    }
+    let path = source_path(name)?;
     if method == "save_source" {
         if path.exists() || files.len() >= 8 {
             return Err("exists or limit");
@@ -143,10 +211,7 @@ fn protects_previous_cache() {
 }
 
 pub fn stored(name: &str) -> Result<String> {
-    if !valid(name) {
-        return Err("name");
-    }
-    let v = read(&Path::new(ROOT).join(format!("{name}.json")))?;
+    let v = read(&source_path(name)?)?;
     Ok(v["body"].as_str().ok_or("storage")?.to_owned())
 }
 
@@ -163,6 +228,9 @@ pub fn refresh_all() -> Result<V> {
     let mut updated = 0;
     let mut failed = 0;
     for source in list["sources"].as_array().ok_or("list")? {
+        if source["manual"] == true {
+            continue;
+        }
         if run("refresh_source", source).is_ok() {
             updated += 1
         } else {
@@ -248,4 +316,20 @@ pub fn restore_labels(rows: &mut [V]) {
             row["region"] = region;
         }
     }
+}
+
+#[test]
+fn manual_keys_are_atomic_and_deduplicated() {
+    let one = include_str!("../../tests/xhttp.txt").trim();
+    let two = one.replace("19882", "19883");
+    assert_eq!(
+        manual_body(one, &one.replace("#DE", "#New"), None).unwrap(),
+        one
+    );
+    assert!(manual_body(one, &format!("{two}\nhttps://invalid"), None).is_err());
+    let both = manual_body(one, &two, None).unwrap();
+    let rows = parse(&both).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(manual_body(&both, "", rows[0]["id"].as_str()).unwrap(), two);
+    assert!(!valid(MANUAL));
 }
