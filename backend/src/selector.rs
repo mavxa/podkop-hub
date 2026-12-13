@@ -46,17 +46,31 @@ fn target(data: &V, id: &str) -> Result<String> {
         .ok_or("missing")?;
     Ok(format!("main-{}-out", n + 1))
 }
+fn age() -> Result<u64> {
+    fs::metadata(PENDING)
+        .and_then(|m| m.modified())
+        .map_err(|_| "expired")?
+        .elapsed()
+        .map(|d| d.as_secs())
+        .map_err(|_| "clock")
+}
 fn pending() -> Result<V> {
     let buf = fs::read(PENDING).map_err(|_| "expired")?;
     serde_json::from_slice(&buf).map_err(|_| "expired")
 }
 fn finish(trial: &V, confirm: bool) -> Result<V> {
     let current = live()?;
+    if current["selector"].is_null() {
+        return Err("offline");
+    }
     if current["revision"] != trial["revision"] || current["selector"] != trial["next"] {
         fs::remove_file(PENDING).map_err(|_| "expired")?;
         return Err("changed");
     }
     if confirm {
+        if age()? >= 60 {
+            return Err("expired");
+        }
         latency(trial["next"].as_str().ok_or("tag")?)?;
     } else {
         set(trial["old"].as_str().ok_or("tag")?)?;
@@ -77,7 +91,7 @@ fn lock() -> Result<std::fs::File> {
 }
 pub fn watchdog(token: &str) -> Result<V> {
     std::thread::sleep(Duration::from_secs(60));
-    for _ in 0..15 {
+    for _ in 0..120 {
         if let Ok(_lock) = lock() {
             let Ok(t) = pending() else { return Ok(V::Null) };
             if t["token"] != token {
@@ -99,6 +113,12 @@ pub fn run(method: &str, r: &V) -> Result<V> {
             return Err("expired");
         }
         return finish(&t, method == "confirm");
+    }
+    if let Ok(t) = pending() {
+        if age()? < 60 {
+            return Err("busy");
+        }
+        finish(&t, false)?;
     }
     let data = live()?;
     if r["revision"] != data["revision"] {
@@ -147,7 +167,10 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         let _ = fs::remove_file(PENDING);
         return Err("changed");
     }
-    set(&tag)?;
+    if let Err(err) = set(&tag) {
+        let _ = finish(&t, false);
+        return Err(err);
+    }
     Ok(json!({"token":token,"seconds":60}))
 }
 #[test]
