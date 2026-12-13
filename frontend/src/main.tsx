@@ -39,7 +39,9 @@ type Data = {
   section: string;
   error?: string;
 };
+const MANUAL = "@manual";
 type Source = {
+  manual?: boolean;
   name: string;
   count: number;
   updated: number;
@@ -69,6 +71,14 @@ declare global {
       rollback: (token: string) => Promise<{ ok: boolean }>;
     };
     hubSources?: {
+      addKeys: (keys: string) => Promise<Source>;
+      removeKey: (id: string) => Promise<{ count: number }>;
+      validate: (
+        name: string,
+        ids: string,
+        revision: string,
+      ) => Promise<{ accepted: number; skipped: string[] }>;
+
       list: () => Promise<{ sources: Source[] }>;
       read: (name: string) => Promise<Data>;
       save: (name: string, url: string) => Promise<Source>;
@@ -136,6 +146,11 @@ function App() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: initial snapshot
   useEffect(() => {
     void refresh();
+    if (window.hubSources)
+      void window.hubSources
+        .list()
+        .then((r) => setSaved(r.sources ?? []))
+        .catch(() => setSourceError(true));
   }, []);
   const [count, sourceCount] = useState(0);
   const [saved, setSaved] = useState<Source[]>([]);
@@ -189,21 +204,122 @@ function App() {
       const { sources } = await api.list();
       if (!sources) throw Error();
       setSaved(sources);
-      if (!name && sources.length !== 1) {
+      const feeds = sources.filter((s) => !s.manual);
+      if (!name && feeds.length !== 1) {
         go(1);
         return;
       }
-      const item = await api.refresh(name || sources[0].name);
+      const item = await api.refresh(name || feeds[0].name);
       if (!item?.count || !item.name) throw Error();
       setSaved(sources.map((s) => (s.name === item.name ? item : s)));
-      await importFeed(item, true);
+      await importFeed(item, true, false, true);
     } catch {
       setSourceError(true);
     } finally {
       loading(false);
     }
   }
-  async function importFeed(file: File | string | Source, replace = false) {
+  const manualTitle = t("Ручные VLESS-ключи", "Manual VLESS keys");
+  const [progress, setProgress] = useState("");
+  const [skipped, skip] = useState<NodeRow[]>([]);
+  const [catalog, catalogSet] = useState<Record<string, NodeRow[]>>({});
+  async function openCatalog(item: Source) {
+    if (!api || !item.count) return;
+    try {
+      const data = await api.read(item.name);
+      if (!data.nodes) throw Error();
+      catalogSet((prev) => ({ ...prev, [item.name]: data.nodes }));
+    } catch {
+      setSourceError(true);
+    }
+  }
+  async function changeKeys(field?: HTMLTextAreaElement, id?: string) {
+    if (!api || busy) return;
+    if (
+      id &&
+      !confirm(
+        t(
+          "Удалить из ручного списка? Группа Podkop не изменится.",
+          "Remove from manual keys? Podkop will stay unchanged.",
+        ),
+      )
+    )
+      return;
+    loading(true);
+    setSourceError(false);
+    try {
+      const result = id
+        ? await api.removeKey(id)
+        : await api.addKeys(field?.value.trim() ?? "");
+      if (result.count == null) throw Error();
+      if (field) field.value = "";
+      const { sources } = await api.list();
+      setSaved(sources);
+      const manualItem = sources.find((s) => s.manual);
+      if (manualItem) await openCatalog(manualItem);
+      else catalogSet((prev) => ({ ...prev, [MANUAL]: [] }));
+      if (append === MANUAL) cancel();
+    } catch {
+      setSourceError(true);
+    } finally {
+      loading(false);
+    }
+  }
+  async function prepare(list: NodeRow[], name = append) {
+    if (!api || !name || !data.revision) {
+      show(true);
+      return;
+    }
+    const candidates = list.filter(
+      (n) => !old.has(n.id) && (!n.reason || n.reason === "unverified"),
+    );
+    loading(true);
+    problem(false);
+    skip([]);
+    const rejected = new Set<string>();
+    try {
+      for (let i = 0; i < candidates.length; i += 8) {
+        const part = candidates.slice(i, i + 8);
+        setProgress(
+          t("Проверка", "Checking") + " " + i + " / " + candidates.length,
+        );
+        const result = await api.validate(
+          name,
+          part.map((n) => n.id).join(","),
+          data.revision,
+        );
+        if (
+          !result.skipped ||
+          result.skipped.length + result.accepted !== part.length
+        )
+          throw Error();
+        for (const id of result.skipped) rejected.add(id);
+      }
+      const accepted = new Set(
+        candidates.filter((n) => !rejected.has(n.id)).map((n) => n.id),
+      );
+      skip(list.filter((n) => !old.has(n.id) && !accepted.has(n.id)));
+      edit(
+        Object.fromEntries(
+          list
+            .filter((n) => !old.has(n.id))
+            .map((n) => [n.id, accepted.has(n.id)]),
+        ),
+      );
+      show(true);
+    } catch {
+      problem(true);
+    } finally {
+      loading(false);
+      setProgress("");
+    }
+  }
+  async function importFeed(
+    file: File | string | Source,
+    replace = false,
+    all = false,
+    refreshed = false,
+  ) {
     loading(true);
     fail("");
     try {
@@ -256,11 +372,15 @@ function App() {
       if (replace) {
         edit({});
         notify(
-          t("Подписка обновлена", "Subscription refreshed") +
+          (refreshed
+            ? t("Подписка обновлена", "Subscription refreshed")
+            : t("Источник", "Source")) +
             " · " +
             new Date().toLocaleTimeString(),
         );
       } else notify("");
+      skip([]);
+      catalogSet((prev) => ({ ...prev, [source]: result.nodes }));
       setAppend(savedName);
       record(
         [...merged.values()].map((n) =>
@@ -277,6 +397,7 @@ function App() {
       reset();
       select("");
       show(!savedName);
+      if (all && savedName) await prepare([...merged.values()], savedName);
     } catch {
       fail("import");
     } finally {
@@ -432,6 +553,7 @@ function App() {
   function cancel() {
     edit({});
     select("");
+    skip([]);
     notify("");
     setSourceError(false);
     sourceCount(0);
@@ -440,6 +562,145 @@ function App() {
     show(false);
     reset();
   }
+  const manualItem = saved.find((item) => item.manual) ?? {
+    manual: true,
+    name: MANUAL,
+    count: 0,
+    updated: 0,
+    usage: {},
+  };
+  function sourceInfo(item: Source) {
+    const { upload, download, total, expire } = item.usage;
+    const gb = (n: number) => (n / 1073741824).toFixed(2) + " GiB";
+    return (
+      <div key={item.name} className="saved">
+        <b>
+          {item.name} · {item.count}
+        </b>
+        <span>
+          {new Date(item.updated * 1000).toLocaleString(en ? "en" : "ru")}
+        </span>
+        {upload != null && download != null && (
+          <span>
+            {gb(upload + download)}
+            {total ? " / " + gb(total) : ""}
+          </span>
+        )}
+        {!!expire && (
+          <span>
+            {t("До ", "Until ")}
+            {new Date(expire * 1000).toLocaleDateString(en ? "en" : "ru")}
+          </span>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => manage("remove", item.name)}
+        >
+          {t("Удалить", "Remove")}
+        </button>
+      </div>
+    );
+  }
+  const blocks = api && (
+    <div className="catalog">
+      {[...saved.filter((item) => !item.manual), manualItem].map((item) => (
+        <details
+          key={item.name}
+          className="collection"
+          onToggle={(e) => {
+            if (e.currentTarget.open) void openCatalog(item);
+          }}
+        >
+          <summary>
+            {item.manual ? manualTitle : item.name}
+            <small>{item.count}</small>
+          </summary>
+          {!item.manual && page === 1 && sourceInfo(item)}
+          <div className="actions">
+            {item.count > 0 && (
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || !!trial || !active}
+                onClick={() => importFeed(item, true, true)}
+              >
+                {t("Добавить все", "Add all")}
+              </button>
+            )}
+            {item.count > 0 && (
+              <button
+                type="button"
+                disabled={busy || !!trial}
+                onClick={() => importFeed(item, true)}
+              >
+                {t("Выбрать серверы", "Select servers")}
+              </button>
+            )}
+            {!item.manual && (
+              <button
+                type="button"
+                disabled={busy || !!trial}
+                onClick={() => pullSource(item.name)}
+              >
+                {t("Обновить", "Refresh")}
+              </button>
+            )}
+            {item.manual &&
+              (window.isSecureContext ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void changeKeys(
+                      e.currentTarget.querySelector("textarea") ?? undefined,
+                    );
+                  }}
+                >
+                  <textarea
+                    required
+                    maxLength={65536}
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    aria-label="VLESS"
+                    placeholder={t(
+                      "vless://… по одному на строку",
+                      "vless://… one per line",
+                    )}
+                  />
+                  <button type="submit" className="primary" disabled={busy}>
+                    {t("Добавить ключи", "Add keys")}
+                  </button>
+                </form>
+              ) : (
+                <a href={"https://" + location.hostname + location.pathname}>
+                  {t(
+                    "Для ввода ключей откройте LuCI по HTTPS",
+                    "Open LuCI over HTTPS to enter keys",
+                  )}
+                </a>
+              ))}
+          </div>
+          {(catalog[item.name] ?? []).map((n) => (
+            <div key={n.id} className="entry">
+              <b>{n.name}</b>
+              <small>{n.transport.toUpperCase()}</small>
+              {old.has(n.id) && <Check />}
+              {item.manual && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => changeKeys(undefined, n.id)}
+                >
+                  {t("Удалить", "Remove")}
+                </button>
+              )}
+            </div>
+          ))}
+        </details>
+      ))}
+    </div>
+  );
   const tabs = [
     t("Серверы", "Servers"),
     t("Подписки", "Subscriptions"),
@@ -505,6 +766,7 @@ function App() {
               <button
                 type="button"
                 key={tabs[i]}
+                disabled={busy}
                 aria-current={page === i ? "page" : undefined}
                 onClick={() => {
                   go(i);
@@ -520,21 +782,18 @@ function App() {
         {page === 0 && sourceError && (
           <aside role="alert">
             {t(
-              "Не удалось обновить подписку. Прежний список сохранён.",
-              "Subscription refresh failed. Previous list preserved.",
+              "Не удалось обработать источник. Проверьте формат ключей и доступность подписки.",
+              "Source operation failed. Check key format and feed availability.",
             )}
           </aside>
         )}
         {page === 0 && append && (
           <aside>
             <span role="status">
-              {notice} {append} · {rows.length}
+              {notice} {append === MANUAL ? manualTitle : append} ·{" "}
+              {rows.length}
             </span>{" "}
-            ·{" "}
-            {t(
-              "Выберите до 8 новых узлов. Текущие записи сохранятся.",
-              "Select up to 8 new nodes. Existing entries are kept.",
-            )}
+            · {t("Текущие записи сохранятся.", "Existing entries are kept.")}
           </aside>
         )}
         {trial && (
@@ -575,6 +834,7 @@ function App() {
             </button>
           </aside>
         )}
+        {progress && <p role="status">{progress}</p>}
         {busy && (
           <p role="status">
             <LoaderCircle className="animate-spin" />{" "}
@@ -639,11 +899,22 @@ function App() {
                 </div>
               </div>
             </section>
+            {!append && blocks}
             <div className="title">
               <h2>
                 {tabs[0]} <small>{filtered.length}</small>
               </h2>
-              {api && (
+              {append && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || !!trial || !active}
+                  onClick={() => prepare(rows)}
+                >
+                  {t("Добавить все", "Add all")}
+                </button>
+              )}
+              {api && append !== MANUAL && (
                 <button
                   type="button"
                   className="push primary"
@@ -749,7 +1020,9 @@ function App() {
                     <b>{n.name}</b>
                     {(manual || data.active) === n.id && <Check />}
                   </button>
-                  <span className="source">{n.source}</span>
+                  <span className="source">
+                    {n.source === MANUAL ? "VLESS" : n.source}
+                  </span>
                   <span className="proto">
                     {n.protocol} <small>{n.transport.toUpperCase()}</small>
                   </span>
@@ -785,6 +1058,7 @@ function App() {
                     aria-label={`URLTest ${n.name}`}
                     checked={enabled(n)}
                     disabled={
+                      busy ||
                       (!demo && !imported) ||
                       !!trial ||
                       (!!append && old.has(n.id)) ||
@@ -822,67 +1096,17 @@ function App() {
                     )}
                   </aside>
                 )}
-                {saved.map((item) => {
-                  const { upload, download, total, expire } = item.usage;
-                  const gb = (n: number) =>
-                    (n / 1073741824).toFixed(2) + " GiB";
-                  return (
-                    <div key={item.name} className="saved">
-                      <b>
-                        {item.name} · {item.count}
-                      </b>
-                      <span>
-                        {new Date(item.updated * 1000).toLocaleString(
-                          en ? "en" : "ru",
-                        )}
-                      </span>
-                      {upload != null && download != null && (
-                        <span>
-                          {gb(upload + download)}
-                          {total ? " / " + gb(total) : ""}
-                        </span>
-                      )}
-                      {!!expire && (
-                        <span>
-                          {t("До ", "Until ")}
-                          {new Date(expire * 1000).toLocaleDateString(
-                            en ? "en" : "ru",
-                          )}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => importFeed(item)}
-                      >
-                        {t("Предпросмотр", "Preview")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => pullSource(item.name)}
-                      >
-                        {t("Обновить подписку", "Refresh subscription")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => manage("remove", item.name)}
-                      >
-                        {t("Удалить", "Remove")}
-                      </button>
-                    </div>
-                  );
-                })}
-                {options("source").map((s) => (
-                  <p key={s}>
-                    {s} ·{" "}
-                    {
-                      rows.filter((n) => n.source.split(", ").includes(s))
-                        .length
-                    }
-                  </p>
-                ))}
+                {blocks}
+                {!api &&
+                  options("source").map((s) => (
+                    <p key={s}>
+                      {s} ·{" "}
+                      {
+                        rows.filter((n) => n.source.split(", ").includes(s))
+                          .length
+                      }
+                    </p>
+                  ))}
                 {((demo && import.meta.env.DEV) || window.podkopPreview) &&
                   (window.isSecureContext ? (
                     <div className="feed">
@@ -982,7 +1206,11 @@ function App() {
                 <p>
                   Podkop / {data.section} · URLTest · {group.length}
                 </p>
-                <button type="button" onClick={() => show(true)}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => (append ? prepare(added) : show(true))}
+                >
                   {t("Предпросмотр", "Preview")}
                 </button>
               </>
@@ -1018,13 +1246,14 @@ function App() {
             <b>
               +{added.length} / −{removed.length}
             </b>
-            <button type="button" onClick={cancel}>
+            <button type="button" disabled={busy} onClick={cancel}>
               {t("Отменить", "Cancel")}
             </button>
             <button
               type="button"
               className="primary"
-              onClick={() => show(true)}
+              disabled={busy}
+              onClick={() => (append ? prepare(added) : show(true))}
             >
               {t("Предпросмотр", "Preview")}
               <ChevronRight />
@@ -1078,6 +1307,24 @@ function App() {
             )}
             {append && (
               <>
+                {skipped.length > 0 && (
+                  <details>
+                    <summary>
+                      {t("Пропущено", "Skipped")} · {skipped.length}
+                    </summary>
+                    {skipped.map((n) => (
+                      <p key={n.id}>
+                        {n.name} ·{" "}
+                        {n.reason && n.reason !== "unverified"
+                          ? reasons[n.reason]
+                          : t(
+                              "Проверка движка не пройдена",
+                              "Engine check failed",
+                            )}
+                      </p>
+                    ))}
+                  </details>
+                )}
                 <p>
                   {t(
                     "Существующие узлы останутся. Podkop перезапустит соединения. Через 90 секунд без подтверждения восстановится предыдущая конфигурация.",
@@ -1087,13 +1334,7 @@ function App() {
                 <button
                   type="button"
                   className="primary"
-                  disabled={
-                    busy ||
-                    !!trial ||
-                    !active ||
-                    added.length === 0 ||
-                    added.length > 8
-                  }
+                  disabled={busy || !!trial || !active || added.length === 0}
                   onClick={() => switchNode("apply")}
                 >
                   {t("Применить", "Apply")} +{added.length}
@@ -1135,7 +1376,7 @@ function App() {
                 )}
               </p>
             )}
-            <button type="button" onClick={cancel}>
+            <button type="button" disabled={busy} onClick={cancel}>
               {t("Отменить изменения", "Discard changes")}
             </button>
           </dialog>

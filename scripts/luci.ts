@@ -14,8 +14,9 @@ try {
   const count = await page.getByRole("switch").count();
   assert.equal(count, 1);
   await page.getByText("Subscriptions", { exact: true }).click();
-  const trial = page.locator(".saved").filter({ hasText: "Trial" });
-  await trial.getByText("Preview", { exact: true }).click();
+  const trial = page.locator(".collection").filter({ hasText: "Trial" });
+  await trial.locator("summary").click();
+  await trial.getByText("Select servers", { exact: true }).click();
   await page.getByRole("switch").click();
   await page.locator("footer .primary").click();
   await page.getByText("Apply +1", { exact: true }).click();

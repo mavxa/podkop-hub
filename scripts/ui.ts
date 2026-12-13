@@ -38,7 +38,7 @@ try {
     await page.getByRole("dialog").waitFor();
     await page.getByText("Удалить · 100").waitFor();
     await page.addInitScript(() => {
-      const source = { name: "Primary", updated: 123, count: 153 };
+      const source = { name: "Primary", usage: {}, updated: 123, count: 153 };
       const node = {
         id: "a",
         enabled: true,
@@ -50,9 +50,20 @@ try {
       };
       let calls = 0;
       Object.assign(window, {
-        podkopRead: async () => ({ nodes: [node], section: "main" }),
+        podkopRead: async () => ({
+          nodes: [node],
+          section: "main",
+          active: "a",
+          revision: "test",
+        }),
         hubSources: {
           list: async () => ({ sources: [source] }),
+          validate: async (_name: string, ids: string) => {
+            const batch = ids.split(",");
+            if (batch.length > 8 || batch.includes("a")) throw Error();
+            const skipped = batch.filter((id) => id === "2");
+            return { accepted: batch.length - skipped.length, skipped };
+          },
           refresh: async () => (++calls === 1 ? source : { error: "offline" }),
           read: async () => ({
             nodes: Array.from({ length: 153 }, (_, i) =>
@@ -78,11 +89,24 @@ try {
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     );
+    await page.getByText("Добавить все", { exact: true }).click();
+    await page.getByText("Пропущено · 1").waitFor();
+    assert(await page.getByText("Применить +151").isEnabled());
+    await page.keyboard.press("Escape");
+    page.once("dialog", (d) => d.accept());
     await update.click();
     await page.getByRole("alert").waitFor();
     assert.equal(await switches.count(), 153);
+    page.once("dialog", (d) => d.accept());
     await page.getByText("К группе Podkop", { exact: true }).click();
     assert.equal(await switches.count(), 1);
+    const keys = page.locator("summary").filter({ hasText: "Ручные VLESS" });
+    await keys.click();
+    await page.getByLabel("VLESS", { exact: true }).waitFor();
+    await keys.click();
+    await page.locator("summary").filter({ hasText: "Primary" }).click();
+    await page.getByText("Добавить все", { exact: true }).click();
+    await page.getByText("Применить +151").waitFor();
     await page.close();
     console.log(width, "ok");
   }
