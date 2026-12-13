@@ -104,6 +104,9 @@ pub fn run(method: &str, request: &V) -> Result<V> {
             let url = stored["url"].as_str().ok_or("storage")?;
             let before = stored["summary"]["count"].as_u64().ok_or("storage")? as usize;
             let (body, usage) = feed::download(url)?;
+            if stored["body"] == body && stored["summary"]["usage"] == usage {
+                return Ok(stored["summary"].clone());
+            }
             save(&path, url, &body, usage, before)
         }
         _ => Err("method"),
@@ -136,4 +139,26 @@ pub fn stored(name: &str) -> Result<String> {
     }
     let v = read(&Path::new(ROOT).join(format!("{name}.json")))?;
     Ok(v["body"].as_str().ok_or("storage")?.to_owned())
+}
+
+pub fn refresh_all() -> Result<V> {
+    let job = OpenOptions::new()
+        .mode(0o600)
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open("/var/run/podkop-hub-refresh.lock")
+        .map_err(|_| "lock")?;
+    job.try_lock().map_err(|_| "busy")?;
+    let list = run("list_sources", &json!({}))?;
+    let mut updated = 0;
+    let mut failed = 0;
+    for source in list["sources"].as_array().ok_or("list")? {
+        if run("refresh_source", source).is_ok() {
+            updated += 1
+        } else {
+            failed += 1
+        }
+    }
+    Ok(json!({"updated":updated,"failed":failed}))
 }
