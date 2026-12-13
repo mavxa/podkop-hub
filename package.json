@@ -1,6 +1,7 @@
 {
   "name": "podkop-hub",
   "private": true,
+  "license": "MIT",
   "workspaces": ["frontend"],
   "scripts": {
     "demo": "bun scripts/demo.ts",

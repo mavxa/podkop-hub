@@ -1,6 +1,7 @@
 {
   "name": "hub-ui",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "lucide-react": "^1.91.0",

@@ -8,8 +8,9 @@ trap 'rm -rf "$root"' EXIT
 mkdir -p dist
 package() {
  local name=$1 arch=$2 depends=$3
+ install -Dm644 LICENSE "$root/$arch/usr/share/licenses/$name/LICENSE"
  "$STAGING_DIR_HOST/bin/fakeroot" -- bash -c 'chown -R 0:0 "$1" && shift && exec "$@"' _ "$root/$arch" "$APK" mkpkg --files "$root/$arch" --info "name:$name" --info "version:$version" \
-   --info "arch:$arch" --info "license:GPL-2.0-or-later" --info "depends:$depends" \
+   --info "arch:$arch" --info "license:MIT" --info "depends:$depends" \
    --info "description:Podkop Hub server status preview" \
    --output "dist/${name}-${version}.${arch}.apk"
 }
