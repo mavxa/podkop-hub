@@ -53,6 +53,13 @@ type Source = {
 declare global {
   interface Window {
     hubSelector?: {
+      apply: (
+        name: string,
+        ids: string,
+        revision: string,
+      ) => Promise<{ token: string; seconds: number }>;
+      confirmApply: (token: string) => Promise<{ ok: boolean }>;
+      revertApply: (token: string) => Promise<{ ok: boolean }>;
       start: (
         id: string,
         revision: string,
@@ -102,6 +109,7 @@ function App() {
     [manual, select] = useState(""),
     [changes, edit] = useState<Record<string, boolean>>({}),
     [preview, show] = useState(false);
+  const [append, setAppend] = useState("");
   const [imported, record] = useState<NodeRow[] | null>(null);
   async function refresh() {
     loading(true);
@@ -208,19 +216,37 @@ function App() {
         );
       }
       if (merged.size > 2000) throw Error();
-      record([...merged.values()]);
+      const savedName =
+        !imported && typeof file === "object" && "updated" in file
+          ? file.name
+          : "";
+      setAppend(savedName);
+      record(
+        [...merged.values()].map((n) =>
+          savedName
+            ? {
+                ...n,
+                enabled: data.nodes.some((existing) => existing.id === n.id),
+              }
+            : n,
+        ),
+      );
       sourceCount(count + 1);
       go(0);
       reset();
       select("");
-      show(true);
+      show(!savedName);
     } catch {
       fail("import");
     } finally {
       loading(false);
     }
   }
-  const [trial, stage] = useState<{ token: string; end: number } | null>(null);
+  const [trial, stage] = useState<{
+    token: string;
+    end: number;
+    apply: boolean;
+  } | null>(null);
   const [seconds, tick] = useState(0);
   const [trialError, problem] = useState(false);
   const selector = window.hubSelector;
@@ -241,7 +267,7 @@ function App() {
     return () => clearInterval(id);
   }, [trial]);
   async function switchNode(
-    action: "start" | "confirm" | "rollback" | "test",
+    action: "start" | "apply" | "confirm" | "rollback" | "test",
     id = "",
   ) {
     if (!selector || !data.revision) return;
@@ -257,15 +283,33 @@ function App() {
         }));
         return;
       }
-      if (action === "start") {
-        const res = await selector.start(id, data.revision);
+      if (action === "start" || action === "apply") {
+        const res =
+          action === "apply"
+            ? await selector.apply(
+                append,
+                added.map((n) => n.id).join(","),
+                data.revision,
+              )
+            : await selector.start(id, data.revision);
         if (!res.token) throw Error();
         tick(res.seconds);
-        stage({ token: res.token, end: Date.now() + res.seconds * 1000 });
+        stage({
+          token: res.token,
+          end: Date.now() + res.seconds * 1000,
+          apply: action === "apply",
+        });
+        cancel();
         select("");
         show(false);
       } else if (trial) {
-        const res = await selector[action](trial.token);
+        const res = await selector[
+          trial.apply
+            ? action === "confirm"
+              ? "confirmApply"
+              : "revertApply"
+            : action
+        ](trial.token);
         if (!res.ok) throw Error();
         stage(null);
       }
@@ -289,7 +333,9 @@ function App() {
   const old = new Set(data.nodes.filter((n) => n.enabled).map((n) => n.id)),
     next = new Set(group.map((n) => n.id));
   const added = group.filter((n) => !old.has(n.id)),
-    removed = data.nodes.filter((n) => old.has(n.id) && !next.has(n.id));
+    removed = append
+      ? []
+      : data.nodes.filter((n) => old.has(n.id) && !next.has(n.id));
   const active = data.nodes.find((n) => n.id === data.active);
   const selected = rows.find((n) => n.id === manual);
   const diff = added.length + removed.length;
@@ -346,6 +392,7 @@ function App() {
     edit({});
     select("");
     sourceCount(0);
+    setAppend("");
     record(null);
     show(false);
     reset();
@@ -427,6 +474,15 @@ function App() {
             ),
           )}
         </nav>
+        {append && (
+          <aside>
+            {append} ·{" "}
+            {t(
+              "Выберите до 8 новых узлов. Текущие записи сохранятся.",
+              "Select up to 8 new nodes. Existing entries are kept.",
+            )}
+          </aside>
+        )}
         {trial && (
           <aside className="trial" role="status">
             <b>
@@ -504,7 +560,8 @@ function App() {
                   <button
                     type="button"
                     disabled={
-                      runtime && (!active || busy || !!trial || automatic)
+                      !!append ||
+                      (runtime && (!active || busy || !!trial || automatic))
                     }
                     aria-pressed={automatic}
                     onClick={() => choose("")}
@@ -514,7 +571,9 @@ function App() {
                   <button
                     type="button"
                     disabled={
-                      !group.length || (runtime && (!active || busy || !!trial))
+                      !!append ||
+                      !group.length ||
+                      (runtime && (!active || busy || !!trial))
                     }
                     aria-pressed={!automatic}
                     onClick={() =>
@@ -594,7 +653,9 @@ function App() {
                     type="button"
                     className="name"
                     disabled={
-                      !enabled(n) || (runtime && (!active || !!trial || busy))
+                      !!append ||
+                      !enabled(n) ||
+                      (runtime && (!active || !!trial || busy))
                     }
                     onClick={() => choose(n.id)}
                   >
@@ -637,7 +698,12 @@ function App() {
                     aria-checked={enabled(n)}
                     aria-label={`URLTest ${n.name}`}
                     checked={enabled(n)}
-                    disabled={(!demo && !imported) || !!n.reason}
+                    disabled={
+                      (!demo && !imported) ||
+                      !!trial ||
+                      (!!append && old.has(n.id)) ||
+                      (!!n.reason && !(append && n.reason === "unverified"))
+                    }
                     onChange={(e) => {
                       edit({ ...changes, [n.id]: e.target.checked });
                       if (n.id === manual) select("");
@@ -924,7 +990,39 @@ function App() {
                 )}
               </>
             )}
-            {(!group.length || removed.length > old.size / 2) && (
+            {append && (
+              <>
+                <p>
+                  {t(
+                    "Существующие узлы останутся. Podkop перезапустит соединения. Через 90 секунд без подтверждения восстановится предыдущая конфигурация.",
+                    "Existing nodes stay. Podkop will reload connections. Confirm within 90 seconds to keep the new configuration.",
+                  )}
+                </p>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={
+                    busy ||
+                    !!trial ||
+                    !active ||
+                    added.length === 0 ||
+                    added.length > 8
+                  }
+                  onClick={() => switchNode("apply")}
+                >
+                  {t("Применить", "Apply")} +{added.length}
+                </button>
+                {trialError && (
+                  <aside role="alert">
+                    {t(
+                      "Применение не удалось. Проверьте конфигурацию и несохранённые изменения.",
+                      "Apply failed. Check configuration and pending edits.",
+                    )}
+                  </aside>
+                )}
+              </>
+            )}
+            {!append && (!group.length || removed.length > old.size / 2) && (
               <aside role="alert">
                 {t(
                   "Будет удалена большая часть группы или все серверы.",
@@ -943,7 +1041,7 @@ function App() {
                 ))}
               </details>
             ))}
-            {!(runtime && manual) && (
+            {!append && !(runtime && manual) && (
               <p>
                 {t(
                   "Предпросмотр без записи на роутер.",

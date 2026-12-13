@@ -5,6 +5,9 @@
 return view.extend({
   render: function() {
     window.hubSelector = {
+      apply: rpc.declare({object: "podkop-hub",method:"apply",params:["name","ids","revision"],reject:true}),
+      confirmApply: rpc.declare({object: "podkop-hub",method:"confirm_apply",params:["token"],reject:true}),
+      revertApply: rpc.declare({object: "podkop-hub",method:"revert_apply",params:["token"],reject:true}),
       start: rpc.declare({object: "podkop-hub",method:"select",params:["id","revision"],reject:true}),
       test: rpc.declare({object: "podkop-hub",method:"test_latency",params:["id","revision"],reject:true}),
       confirm: rpc.declare({object: "podkop-hub",method:"confirm",params:["token"],reject:true}),
