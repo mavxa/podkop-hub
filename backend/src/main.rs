@@ -22,7 +22,7 @@ fn label(raw: &str) -> String {
         || name.contains('=')
         || name
             .split(|c: char| !c.is_alphanumeric() && c != '-')
-            .any(|w| w.len() > 24 || uuid::Uuid::parse_str(w).is_ok())
+            .any(|w| (w.is_ascii() && w.len() > 24) || uuid::Uuid::parse_str(w).is_ok())
     {
         return String::new();
     }
@@ -433,6 +433,7 @@ mod tests {
     const LINK: &str = "vless://00000000-0000-4000-8000-000000000001@de.example:443?security=reality&pbk=example&sni=a.example&type=tcp#DE";
     #[test]
     fn identity() {
+        assert_eq!(label("🇷🇺 Санкт-Петербург"), "🇷🇺 Санкт-Петербург");
         let id = |s: &str| parse(s).unwrap()[0]["id"].clone();
         assert_eq!(
             id(LINK),
