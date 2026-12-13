@@ -38,7 +38,7 @@ fn no_changes() -> Result<()> {
     }
     Ok(())
 }
-fn checked_link(mut u: url::Url) -> Result<String> {
+fn link(mut u: url::Url) -> Result<String> {
     u.set_fragment(None);
     if u.scheme() != "vless"
         || u.as_str().contains(['\'', '"', '\\', '`', '$', '\n', '\r'])
@@ -46,6 +46,9 @@ fn checked_link(mut u: url::Url) -> Result<String> {
     {
         return Err("link");
     }
+    Ok(u.into())
+}
+fn check(raw: &str) -> Result<()> {
     let mut child = Command::new("sing-box")
         .args(["tools", "decode-link", "--compact"])
         .stdin(Stdio::piped())
@@ -53,11 +56,7 @@ fn checked_link(mut u: url::Url) -> Result<String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "engine")?;
-    let write = child
-        .stdin
-        .take()
-        .ok_or("stdin")?
-        .write_all(u.as_str().as_bytes());
+    let write = child.stdin.take().ok_or("stdin")?.write_all(raw.as_bytes());
     let out = child.wait_with_output().map_err(|_| "decode")?;
     if write.is_err() || !out.status.success() || !out.stderr.is_empty() {
         return Err("unsupported");
@@ -81,7 +80,24 @@ fn checked_link(mut u: url::Url) -> Result<String> {
     if !check.wait().map_err(|_| "check")?.success() || write.is_err() {
         return Err("check");
     }
-    Ok(u.into())
+    Ok(())
+}
+
+// Cache only hashes of validated links in RAM, invalidated on engine replacement.
+const CACHE: &str = "/var/run/podkop-hub-validated";
+fn fingerprint(raw: &str) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata("/usr/bin/sing-box").map_err(|_| "engine")?;
+    Ok(crate::digest(
+        format!("{}:{}:{}:{raw}", meta.ino(), meta.mtime(), meta.size()).as_bytes(),
+    ))
+}
+fn validated() -> HashSet<String> {
+    fs::read_to_string(CACHE)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 fn insert(raw: &str, links: &[String]) -> Result<String> {
     let mut active = false;
@@ -224,7 +240,7 @@ pub fn recover(token: Option<&str>) -> Result<V> {
 }
 pub fn run(method: &str, r: &V) -> Result<V> {
     let _lock = selector::lock()?;
-    if method != "apply" {
+    if !matches!(method, "apply" | "validate_nodes") {
         let t = state()?;
         if t["token"] != r["token"] {
             return Err("token");
@@ -254,11 +270,18 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         .ok_or("ids")?
         .split(',')
         .collect::<HashSet<_>>();
-    if ids.is_empty() || ids.len() > 8 || ids.contains("") {
+    let checking = method == "validate_nodes";
+    if ids.is_empty() || ids.len() > 2000 || (checking && ids.len() > 8) || ids.contains("") {
         return Err("batch");
     }
     let body = sources::stored(r["name"].as_str().ok_or("name")?)?;
     let mut links = Vec::new();
+    let mut cache = validated();
+    let mut skipped = Vec::new();
+    let bulk = ids.len() > 8;
+    if checking && cache.len() > 4096 {
+        cache.clear()
+    }
     for (row, u) in profiles(&body)? {
         let id = row["id"].as_str().ok_or("id")?;
         if !ids.remove(id) {
@@ -269,11 +292,41 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         {
             return Err("unsupported");
         }
+        let raw = match link(u) {
+            Err(_) if checking => {
+                skipped.push(id.to_owned());
+                continue;
+            }
+            result => result?,
+        };
+        let key = fingerprint(&raw)?;
+        if !cache.contains(&key) {
+            if !checking && bulk {
+                return Err("validation required");
+            }
+            match check(&raw) {
+                Ok(()) => {
+                    cache.insert(key);
+                }
+                Err("unsupported" | "check" | "decode") if checking => {
+                    skipped.push(id.to_owned());
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
         let safe_name = percent_encoding::utf8_percent_encode(
             row["name"].as_str().unwrap_or("Hub"),
             percent_encoding::NON_ALPHANUMERIC,
         );
-        links.push(format!("{}#{safe_name}", checked_link(u)?))
+        links.push(format!("{raw}#{safe_name}"))
+    }
+    if checking && ids.is_empty() {
+        save(
+            CACHE,
+            cache.into_iter().collect::<Vec<_>>().join("\n").as_bytes(),
+        )?;
+        return Ok(json!({"skipped":skipped,"accepted":links.len()}));
     }
     if !ids.is_empty() || links.is_empty() {
         return Err("changed");

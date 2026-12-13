@@ -364,7 +364,7 @@ fn run() -> Result<V> {
         Some("watchdog") if args.len() == 2 => return selector::watchdog(&args[1]),
         Some("list") => {
             return Ok(
-                json!({"apply":{"name":"String","ids":"String","revision":"String"},"confirm_apply":{"token":"String"},"revert_apply":{"token":"String"},"list_servers":{},"select":{"id":"String","revision":"String"},"test_latency":{"id":"String","revision":"String"},"confirm":{"token":"String"},"rollback":{"token":"String"},"preview_source":{"url":"String"},"list_sources":{},"add_keys":{"keys":"String"},"remove_key":{"id":"String"},"save_source":{"name":"String","url":"String"},"read_source":{"name":"String"},"refresh_source":{"name":"String"},"remove_source":{"name":"String"}}),
+                json!({"validate_nodes":{"name":"String","ids":"String","revision":"String"},"apply":{"name":"String","ids":"String","revision":"String"},"confirm_apply":{"token":"String"},"revert_apply":{"token":"String"},"list_servers":{},"select":{"id":"String","revision":"String"},"test_latency":{"id":"String","revision":"String"},"confirm":{"token":"String"},"rollback":{"token":"String"},"preview_source":{"url":"String"},"list_sources":{},"add_keys":{"keys":"String"},"remove_key":{"id":"String"},"save_source":{"name":"String","url":"String"},"read_source":{"name":"String"},"refresh_source":{"name":"String"},"remove_source":{"name":"String"}}),
             );
         }
         Some("call") if args.get(1).map(String::as_str) == Some("list_servers") => return live(),
@@ -383,7 +383,10 @@ fn run() -> Result<V> {
     if args[0] == "fetch" || args[0] == "call" {
         let request: V = serde_json::from_str(&s).map_err(|_| "request")?;
         if args[0] == "call" && args[1] != "preview_source" {
-            if matches!(args[1].as_str(), "apply" | "confirm_apply" | "revert_apply") {
+            if matches!(
+                args[1].as_str(),
+                "validate_nodes" | "apply" | "confirm_apply" | "revert_apply"
+            ) {
                 return apply::run(&args[1], &request);
             }
             if matches!(
