@@ -135,11 +135,40 @@ pub fn pending() -> bool {
 fn state() -> Result<V> {
     serde_json::from_slice(&fs::read(PENDING).map_err(|_| "expired")?).map_err(|_| "invalid")
 }
+fn direct_ok() -> bool {
+    Command::new("curl")
+        .args([
+            "-q",
+            "--noproxy",
+            "*",
+            "-fsS",
+            "--max-time",
+            "3",
+            "-o",
+            "/dev/null",
+            "https://example.com/",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
 fn finish(t: &V, confirm: bool, boot: bool) -> Result<V> {
     let current = fs::read(FILE).map_err(|_| "config")?;
     let revision = crate::digest(&current);
     if t["after"] == revision {
         if confirm {
+            if fs::metadata(PENDING)
+                .and_then(|m| m.modified())
+                .map_err(|_| "time")?
+                .elapsed()
+                .map_err(|_| "time")?
+                .as_secs()
+                >= 90
+            {
+                return Err("expired");
+            }
             no_changes()?;
             let actual = live()?;
             if actual["active"].is_null()
@@ -149,6 +178,12 @@ fn finish(t: &V, confirm: bool, boot: bool) -> Result<V> {
                 return Err("engine");
             }
             selector::latency("main-out")?;
+            if t["direct"] == true && !direct_ok() {
+                return Err("connectivity");
+            }
+            if crate::digest(&fs::read(FILE).map_err(|_| "config")?) != revision {
+                return Err("changed");
+            }
         } else {
             let backup = fs::read(BACKUP).map_err(|_| "backup")?;
             if t["before"] != crate::digest(&backup) {
@@ -203,6 +238,13 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     let raw = fs::read_to_string(FILE).map_err(|_| "config")?;
     let before = crate::digest(raw.as_bytes());
     let data = live()?;
+    let mode = Command::new("uci")
+        .args(["-q", "get", "podkop.main.proxy_config_type"])
+        .output()
+        .map_err(|_| "uci")?;
+    if mode.stdout != b"urltest\n" {
+        return Err("section");
+    }
     if r["revision"] != before || data["revision"] != before || data["active"].is_null() {
         return Err("stale");
     }
@@ -227,12 +269,19 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         {
             return Err("unsupported");
         }
-        links.push(checked_link(u)?)
+        let safe_name = percent_encoding::utf8_percent_encode(
+            row["name"].as_str().unwrap_or("Hub"),
+            percent_encoding::NON_ALPHANUMERIC,
+        );
+        links.push(format!("{}#{safe_name}", checked_link(u)?))
     }
     if !ids.is_empty() || links.is_empty() {
         return Err("changed");
     }
     let candidate = insert(&raw, &links)?;
+    if existing.len() + links.len() > 2000 || candidate.len() > crate::LIMIT as usize {
+        return Err("limit");
+    }
     save(STAGE, candidate.as_bytes())?;
     let staged = Command::new("uci")
         .args([
@@ -249,7 +298,11 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     let value = String::from_utf8(staged.stdout).map_err(|_| "uci")?;
     let list = value.lines().collect::<Vec<_>>();
     let count = existing.len() + links.len();
-    if !staged.status.success() || list.len() != count || list[existing.len()..] != links {
+    if !staged.status.success()
+        || list.len() != count
+        || list[existing.len()..] != links
+        || crate::parse(&value)?.len() != count
+    {
         return Err("candidate");
     }
     save(BACKUP, raw.as_bytes())?;
@@ -258,7 +311,7 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     }
     let token = fs::read_to_string("/proc/sys/kernel/random/uuid").map_err(|_| "token")?;
     let token = token.trim();
-    let t = json!({"token":token,"before":before,"after":crate::digest(candidate.as_bytes()),"count":count});
+    let t = json!({"token":token,"before":before,"after":crate::digest(candidate.as_bytes()),"count":count,"direct":direct_ok()});
     no_changes()?;
     if fs::read(FILE).map_err(|_| "config")? != raw.as_bytes() {
         return Err("stale");
