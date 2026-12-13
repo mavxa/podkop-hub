@@ -111,7 +111,7 @@ fn node(mut u: Url, name: &str) -> Result<V> {
         json!({"id":&id[..24],"name":if name.is_empty(){format!("Node {}",&id[..6])}else{name.clone()},"region":region(&name),"protocol":if u.scheme()=="vless"{"VLESS"}else{"?"},"transport":if matches!(transport.as_str(),"tcp"|"ws"|"grpc"|"xhttp"){transport.as_str()}else{"?"},"reason":reason,"enabled":reason.is_none()}),
     )
 }
-fn xray(item: &V) -> Result<V> {
+fn xray(item: &V) -> Result<(V, Url)> {
     let multiple = item["outbounds"]
         .as_array()
         .is_some_and(|a| a.iter().filter(|o| o["protocol"] == "vless").count() > 1);
@@ -185,7 +185,7 @@ fn xray(item: &V) -> Result<V> {
         }
     }
     let mut row = node(
-        u,
+        u.clone(),
         item["remarks"]
             .as_str()
             .or(out["tag"].as_str())
@@ -215,9 +215,12 @@ fn xray(item: &V) -> Result<V> {
                 .collect::<String>()
         );
     }
-    Ok(row)
+    Ok((row, u))
 }
 fn parse(input: &str) -> Result<Vec<V>> {
+    Ok(profiles(input)?.into_iter().map(|(row, _)| row).collect())
+}
+fn profiles(input: &str) -> Result<Vec<(V, Url)>> {
     let s = input.trim().trim_start_matches('\u{feff}').trim();
     if s.is_empty() || s.len() > LIMIT as usize {
         return Err("empty or oversized");
@@ -265,11 +268,11 @@ fn parse(input: &str) -> Result<Vec<V>> {
             }
             let u = Url::parse(line).map_err(|_| "invalid link")?;
             let name = u.fragment().unwrap_or("").to_string();
-            rows.push(node(u, &name)?);
+            rows.push((node(u.clone(), &name)?, u));
         }
     }
     let mut ids = HashSet::new();
-    rows.retain(|v| ids.insert(v["id"].clone()));
+    rows.retain(|(v, _)| ids.insert(v["id"].clone()));
     if rows.is_empty() {
         Err("no nodes")
     } else {
@@ -291,7 +294,7 @@ fn live() -> Result<V> {
     }
     let mut active = V::Null;
     let mut selector = V::Null;
-    let revision = Sha256::digest(raw)
+    let revision = Sha256::digest(std::fs::read("/etc/config/podkop").map_err(|_| "config")?)
         .iter()
         .take(12)
         .map(|b| format!("{b:02x}"))
@@ -433,7 +436,7 @@ mod tests {
         let mut v: V = serde_json::from_str(include_str!("../../tests/xray.json")).unwrap();
         let first = v["outbounds"][0].clone();
         v["outbounds"].as_array_mut().unwrap().push(first);
-        let row = xray(&v).unwrap();
+        let (row, _) = xray(&v).unwrap();
         assert_eq!(row["reason"], "chain");
         assert_eq!(row["enabled"], false);
     }
