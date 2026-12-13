@@ -23,6 +23,9 @@ fn main() -> std::io::Result<()> {
             }
             if step == 0 && request.starts_with("CONNECT ") {
                 c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
+            } else if request.starts_with("HEAD ") {
+                c.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+                break;
             } else {
                 c.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhub-ok",
