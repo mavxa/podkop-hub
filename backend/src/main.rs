@@ -261,7 +261,13 @@ fn profiles(input: &str) -> Result<Vec<(V, Url)>> {
             if rows.len() >= 2000 {
                 return Err("too many nodes");
             }
-            rows.push(xray(item)?);
+            match xray(item) {
+                Ok(row) => rows.push(row),
+                Err("no VLESS outbound") if value.is_array() && item["outbounds"].is_array() => {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
         }
     } else {
         for line in s
@@ -441,6 +447,13 @@ mod tests {
         feed.push_str(&"x".repeat(3 * 1024 * 1024));
         assert_eq!(parse(&feed).unwrap().len(), 1);
         assert!(parse(&"x".repeat(FEED_LIMIT as usize + 1)).is_err());
+    }
+    #[test]
+    fn mixed_protocol_feed() {
+        let other = json!({"outbounds":[{"protocol":"trojan"}]});
+        let vless = json!({"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"example.org","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}]}}]});
+        assert_eq!(parse(&json!([other, vless]).to_string()).unwrap().len(), 1);
+        assert!(parse(&json!([other]).to_string()).is_err());
     }
     #[test]
     fn identity() {

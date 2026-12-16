@@ -2,7 +2,7 @@
 set -euo pipefail
 : "${STAGING_DIR_HOST:?Set STAGING_DIR_HOST to the SDK staging_dir/host directory}"
 APK="$STAGING_DIR_HOST/bin/apk"
-version=0.1.0_alpha2-r4
+version=0.1.0_alpha2-r5
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p dist
