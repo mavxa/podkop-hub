@@ -429,8 +429,8 @@ function App() {
   const actionMessage =
     trialError === "busy"
       ? t(
-          "Podkop занят. Если уже нажали «Применить», подтвердите или отмените изменения в исходной вкладке. Без подтверждения через 90 секунд сработает откат.",
-          "Podkop is busy. If you clicked Apply, confirm or restore in the original tab. Unconfirmed changes roll back after 90 seconds.",
+          "Podkop занят. Если уже нажали «Применить», подтвердите или отмените изменения в исходной вкладке. Без подтверждения через 90 секунд (для групп больше 80 узлов — 240 секунд) сработает откат.",
+          "Podkop is busy. If you clicked Apply, confirm or restore in the original tab. Unconfirmed changes roll back after 90 seconds (240 seconds for groups over 80 nodes).",
         )
       : trialError === "stale"
         ? t(
@@ -1411,8 +1411,8 @@ function App() {
                     "The engine ignores fragment mask delays in finalmask links. ",
                   )}
                   {t(
-                    "Существующие узлы останутся. Podkop перезапустит соединения. Через 90 секунд без подтверждения восстановится предыдущая конфигурация.",
-                    "Existing nodes stay. Podkop will reload connections. Confirm within 90 seconds to keep the new configuration.",
+                    "Существующие узлы останутся. Podkop перезапустит соединения. Через 90 секунд (для групп больше 80 узлов — 240 секунд) без подтверждения восстановится предыдущая конфигурация.",
+                    "Existing nodes stay. Podkop will reload connections. Confirm within 90 seconds (240 seconds for groups over 80 nodes) to keep the new configuration.",
                   )}
                 </p>
                 <button

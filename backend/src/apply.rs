@@ -182,6 +182,15 @@ fn direct_ok() -> bool {
         .status()
         .is_ok_and(|s| s.success())
 }
+fn trial_seconds(count: u64) -> u64 {
+    // Large URLTest groups can take over 90 seconds to reload on OpenWrt.
+    if count > 80 { 240 } else { 90 }
+}
+#[test]
+fn large_group_has_time_to_reload() {
+    assert_eq!(trial_seconds(7), 90);
+    assert_eq!(trial_seconds(131), 240);
+}
 fn finish(t: &V, confirm: bool, boot: bool) -> Result<V> {
     let current = fs::read(FILE).map_err(|_| "config")?;
     let revision = crate::digest(&current);
@@ -193,7 +202,7 @@ fn finish(t: &V, confirm: bool, boot: bool) -> Result<V> {
                 .elapsed()
                 .map_err(|_| "time")?
                 .as_secs()
-                >= 90
+                >= trial_seconds(t["count"].as_u64().ok_or("state")?)
             {
                 return Err("expired");
             }
@@ -230,7 +239,10 @@ fn finish(t: &V, confirm: bool, boot: bool) -> Result<V> {
 }
 pub fn recover(token: Option<&str>) -> Result<V> {
     if token.is_some() {
-        std::thread::sleep(Duration::from_secs(90))
+        let t = state()?;
+        std::thread::sleep(Duration::from_secs(trial_seconds(
+            t["count"].as_u64().ok_or("state")?,
+        )))
     }
     if !pending() {
         return Ok(V::Null);
@@ -398,7 +410,7 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         finish(&t, false, false)?;
         return Err("reload");
     }
-    Ok(json!({"token":token,"seconds":90}))
+    Ok(json!({"token":token,"seconds":trial_seconds(count as u64)}))
 }
 #[test]
 fn append_preserves_other_sections() {
