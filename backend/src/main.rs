@@ -13,6 +13,7 @@ use std::{
 };
 use url::Url;
 const LIMIT: u64 = 2 * 1024 * 1024;
+const FEED_LIMIT: u64 = 8 * 1024 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 
 fn label(raw: &str) -> String {
@@ -227,7 +228,7 @@ fn parse(input: &str) -> Result<Vec<V>> {
 }
 fn profiles(input: &str) -> Result<Vec<(V, Url)>> {
     let s = input.trim().trim_start_matches('\u{feff}').trim();
-    if s.is_empty() || s.len() > LIMIT as usize {
+    if s.is_empty() || s.len() > FEED_LIMIT as usize {
         return Err("empty or oversized");
     }
     let decoded;
@@ -434,6 +435,13 @@ fn main() {
 mod tests {
     use super::*;
     const LINK: &str = "vless://00000000-0000-4000-8000-000000000001@de.example:443?security=reality&pbk=example&sni=a.example&type=tcp#DE";
+    #[test]
+    fn feed_size_boundary() {
+        let mut feed = format!("{LINK}\n#");
+        feed.push_str(&"x".repeat(3 * 1024 * 1024));
+        assert_eq!(parse(&feed).unwrap().len(), 1);
+        assert!(parse(&"x".repeat(FEED_LIMIT as usize + 1)).is_err());
+    }
     #[test]
     fn identity() {
         assert_eq!(label("🇷🇺 Санкт-Петербург"), "🇷🇺 Санкт-Петербург");

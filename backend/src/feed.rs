@@ -1,4 +1,4 @@
-use crate::{LIMIT, Result, V, json};
+use crate::{FEED_LIMIT, Result, V, json};
 use std::{
     io::Write,
     net::{Ipv4Addr, ToSocketAddrs},
@@ -73,7 +73,7 @@ pub fn download_as(raw: &str, device: Option<&str>) -> Result<(String, V)> {
             "--connect-timeout",
             "5",
             "--max-filesize",
-            &LIMIT.to_string(),
+            &FEED_LIMIT.to_string(),
             "--write-out",
             "\n%{http_code}:%header{subscription-userinfo}",
             "--config",
