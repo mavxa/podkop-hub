@@ -138,6 +138,8 @@ try {
       .click();
     await page.getByText("Применить +151").waitFor();
     await page.addInitScript(() => {
+      let applied = false;
+      let reads = 0;
       Object.assign(window, {
         podkopRead: async () => ({
           nodes: Array.from({ length: 8 }, (_, i) => ({
@@ -147,9 +149,9 @@ try {
             protocol: "VLESS",
             transport: "tcp",
             reason: null,
-          })),
+          })).filter((node) => !applied || !["1", "2"].includes(node.id)),
           selector: "main-urltest-out",
-          active: "0",
+          active: applied && reads++ === 0 ? null : "0",
           revision: "test",
           section: "main",
         }),
@@ -157,8 +159,10 @@ try {
           apply: async (name: string, ids: string, revision: string) => {
             if (name !== "@disable" || ids !== "1,2" || revision !== "test")
               throw Error();
+            applied = true;
             return { token: "test", seconds: 90 };
           },
+          confirmApply: async () => ({ ok: true }),
           batch: async (ids: string, revision: string) => {
             if (revision !== "test" || ids.split(",").length > 6) throw Error();
             await new Promise((resolve) => setTimeout(resolve, 300));
@@ -193,6 +197,14 @@ try {
     await page.locator("footer .primary").click();
     await page.getByRole("button", { name: "Отключить · 2" }).click();
     await page.locator(".trial").waitFor();
+    const confirmButton = page.getByRole("button", {
+      name: "Подтвердить",
+      exact: true,
+    });
+    assert(await confirmButton.isDisabled());
+    await confirmButton.click({ timeout: 10000 });
+    await page.getByText("Изменения подтверждены.").waitFor();
+    assert.equal(await page.locator(".row input:checked").count(), 6);
     await page.close();
     console.log(width, "ok");
   }

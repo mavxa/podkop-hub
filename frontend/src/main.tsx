@@ -495,7 +495,42 @@ function App() {
     token: string;
     end: number;
     apply: boolean;
+    expected?: Set<string>;
   } | null>(null);
+  const [outcome, setOutcome] = useState("");
+  const ready =
+    !trial?.expected ||
+    (!!data.active &&
+      data.nodes.length === trial.expected.size &&
+      data.nodes.every((n) => trial.expected?.has(n.id)));
+  useEffect(() => {
+    if (!read || !trial?.expected || ready || busy) return;
+    let cancelled = false;
+    let timer: number;
+    async function poll() {
+      try {
+        const result = await read?.();
+        if (!cancelled && result?.nodes && result.active) {
+          set({
+            ...result,
+            nodes: result.nodes.map((n) => ({
+              ...n,
+              source: n.source || "Podkop",
+              enabled: true,
+            })),
+          });
+        }
+      } catch {
+        /* Podkop may still be restarting. */
+      }
+      if (!cancelled) timer = window.setTimeout(poll, 3000);
+    }
+    timer = window.setTimeout(poll, 3000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [trial, ready, busy]);
   const [seconds, tick] = useState(0);
   const [trialError, problem] = useState<string | boolean>(false);
   const actionMessage =
@@ -526,6 +561,7 @@ function App() {
       tick(left);
       if (!left) {
         clearInterval(id);
+        setOutcome("expired");
         stage(null);
         void refresh();
       }
@@ -563,11 +599,21 @@ function App() {
           return;
         }
         if (!res.token) throw Error();
+        setOutcome("");
         tick(res.seconds);
         stage({
           token: res.token,
           end: Date.now() + res.seconds * 1000,
           apply: action === "apply",
+          expected:
+            action === "apply"
+              ? new Set(
+                  [
+                    ...data.nodes.filter((n) => !disabling || next.has(n.id)),
+                    ...added,
+                  ].map((n) => n.id),
+                )
+              : undefined,
         });
         cancel();
         select("");
@@ -581,6 +627,7 @@ function App() {
             : action
         ](trial.token);
         if (!res.ok) throw Error();
+        setOutcome(action);
         stage(null);
       }
       await refresh();
@@ -657,7 +704,9 @@ function App() {
       (!source || n.source.split(", ").includes(source)) &&
       (!state ||
         (state === "on"
-          ? enabled(n)
+          ? runtime
+            ? old.has(n.id)
+            : enabled(n)
           : state === "up"
             ? latency(n) !== Infinity
             : state === "down"
@@ -948,15 +997,43 @@ function App() {
             · {t("Текущие записи сохранятся.", "Existing entries are kept.")}
           </aside>
         )}
+        {outcome && !trial && (
+          <aside role="status">
+            {outcome === "confirm"
+              ? t("Изменения подтверждены.", "Changes confirmed.")
+              : outcome === "rollback"
+                ? t("Возвращена предыдущая группа.", "Previous group restored.")
+                : t(
+                    "Время подтверждения истекло. Проверьте состав группы после отката.",
+                    "Confirmation expired. Check group membership after rollback.",
+                  )}
+            <button type="button" onClick={() => setOutcome("")}>
+              {t("Закрыть", "Close")}
+            </button>
+          </aside>
+        )}
         {trial && (
           <aside className="trial" role="status">
+            {trial.apply && (
+              <span>
+                {ready
+                  ? t(
+                      "Состав проверен. Подтвердите изменения до отката.",
+                      "Group verified. Confirm before rollback.",
+                    )
+                  : t(
+                      "Ожидание запуска Podkop и проверки состава…",
+                      "Waiting for Podkop and verifying membership…",
+                    )}
+              </span>
+            )}
             <b>
               {t("До отката", "Rollback in")} · {seconds} s
             </b>
             <button
               type="button"
               className="primary"
-              disabled={busy}
+              disabled={busy || !ready}
               onClick={() => switchNode("confirm")}
             >
               {t("Подтвердить", "Confirm")}
@@ -1636,7 +1713,7 @@ function App() {
               </aside>
             )}
             {[added, removed].map((list, i) => (
-              <details key={i ? "remove" : "add"}>
+              <details open={disabling && i === 1} key={i ? "remove" : "add"}>
                 <summary>
                   {i
                     ? disabling
