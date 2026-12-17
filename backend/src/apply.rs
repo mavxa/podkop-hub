@@ -111,13 +111,13 @@ fn validated() -> HashSet<String> {
         .map(str::to_owned)
         .collect()
 }
-fn insert(raw: &str, links: &[String]) -> Result<String> {
+fn rewrite(raw: &str, links: &[String], remove: &HashSet<usize>) -> Result<String> {
+    let mut index = 0;
+    let mut filtered = String::new();
     let mut active = false;
-    let mut result = raw.to_owned();
-    let mut offset = 0;
+
     let mut last = 0;
     for line in raw.split_inclusive('\n') {
-        offset += line.len();
         let mut words = line.split_whitespace();
         if words.next() == Some("config") {
             active = words.next() == Some("section")
@@ -131,21 +131,27 @@ fn insert(raw: &str, links: &[String]) -> Result<String> {
                 .take(2)
                 .eq(["list", "urltest_proxy_links"])
         {
-            last = offset
+            let skip = remove.contains(&index);
+            index += 1;
+            if skip {
+                continue;
+            }
+            last = filtered.len() + line.len();
         }
+        filtered.push_str(line);
     }
-    if last == 0 {
+    if last == 0 || remove.iter().any(|i| *i >= index) {
         return Err("section");
     }
     let mut extra = String::new();
-    if !raw[..last].ends_with('\n') {
+    if !filtered[..last].ends_with('\n') {
         extra.push('\n')
     }
     for link in links {
         extra.push_str(&format!("\tlist urltest_proxy_links '{link}'\n"))
     }
-    result.insert_str(last, &extra);
-    Ok(result)
+    filtered.insert_str(last, &extra);
+    Ok(filtered)
 }
 fn reload() -> Result<()> {
     let mut cmd = Command::new("/etc/init.d/podkop");
@@ -298,7 +304,24 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     if ids.is_empty() || ids.len() > 2000 || (checking && ids.len() > 8) || ids.contains("") {
         return Err("batch");
     }
-    let body = sources::stored(r["name"].as_str().ok_or("name")?)?;
+    let mut remove = HashSet::new();
+    let name = r["name"].as_str().ok_or("name")?;
+    let profiles = if method == "apply" && name == "@disable" {
+        if data["selector"] != "main-urltest-out" {
+            return Err("automatic required");
+        }
+        for (i, node) in existing.iter().enumerate() {
+            if ids.remove(node["id"].as_str().ok_or("id")?) {
+                remove.insert(i);
+            }
+        }
+        if remove.len() >= existing.len() {
+            return Err("last node");
+        }
+        Vec::new()
+    } else {
+        profiles(&sources::stored(name)?)?
+    };
     let mut links = Vec::new();
     let mut cache = validated();
     let mut skipped = Vec::new();
@@ -306,7 +329,7 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     if checking && cache.len() > 4096 {
         cache.clear()
     }
-    for (row, u) in profiles(&body)? {
+    for (row, u) in profiles {
         let id = row["id"].as_str().ok_or("id")?;
         if !ids.remove(id) {
             continue;
@@ -352,11 +375,17 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         )?;
         return Ok(json!({"skipped":skipped,"accepted":links.len()}));
     }
-    if !ids.is_empty() || links.is_empty() {
+    if !ids.is_empty() || (links.is_empty() && remove.is_empty()) {
         return Err("changed");
     }
-    let candidate = insert(&raw, &links)?;
-    if existing.len() + links.len() > 2000 || candidate.len() > crate::LIMIT as usize {
+    let candidate = rewrite(&raw, &links, &remove)?;
+    let retained = existing
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !remove.contains(i))
+        .map(|(_, n)| &n["id"])
+        .collect::<Vec<_>>();
+    if retained.len() + links.len() > 2000 || candidate.len() > crate::LIMIT as usize {
         return Err("limit");
     }
     save(STAGE, candidate.as_bytes())?;
@@ -374,11 +403,17 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     let _ = fs::remove_file(STAGE);
     let value = String::from_utf8(staged.stdout).map_err(|_| "uci")?;
     let list = value.lines().collect::<Vec<_>>();
-    let count = existing.len() + links.len();
+    let count = retained.len() + links.len();
+    let parsed = crate::parse(&value)?;
     if !staged.status.success()
         || list.len() != count
-        || list[existing.len()..] != links
-        || crate::parse(&value)?.len() != count
+        || list[retained.len()..] != links
+        || parsed.len() != count
+        || !parsed
+            .iter()
+            .take(retained.len())
+            .map(|n| &n["id"])
+            .eq(retained)
     {
         return Err("candidate");
     }
@@ -415,7 +450,7 @@ pub fn run(method: &str, r: &V) -> Result<V> {
 #[test]
 fn append_preserves_other_sections() {
     let config = "config section 'main'\n list urltest_proxy_links 'first'\nconfig section other\n list urltest_proxy_links 'another'\n";
-    let result = insert(config, &["new".into()]).unwrap();
+    let result = rewrite(config, &["new".into()], &HashSet::new()).unwrap();
     assert_eq!(
         result,
         config.replace(
@@ -423,5 +458,16 @@ fn append_preserves_other_sections() {
             "\tlist urltest_proxy_links 'new'\nconfig section other"
         )
     );
-    assert!(insert("config section other", &["new".into()]).is_err());
+    assert!(rewrite("config section other", &["new".into()], &HashSet::new()).is_err());
+}
+
+#[test]
+fn disabling_is_scoped_and_keeps_one() {
+    let raw = "config section 'main'\n list urltest_proxy_links 'a'\n list urltest_proxy_links 'b'\nconfig section other\n list urltest_proxy_links 'a'\n";
+    assert_eq!(
+        rewrite(raw, &[], &HashSet::from([0])).unwrap(),
+        raw.replacen(" list urltest_proxy_links 'a'\n", "", 1)
+    );
+    assert!(rewrite(raw, &[], &HashSet::from([0, 1])).is_err());
+    assert!(rewrite(raw, &[], &HashSet::from([2])).is_err());
 }
