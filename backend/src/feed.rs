@@ -89,6 +89,9 @@ pub fn download_as(raw: &str, device: Option<&str>) -> Result<(String, V)> {
         "{profile}resolve = \"{host}:443:{ip}\"\nurl = \"{url}\""
     );
     let out = child.wait_with_output().map_err(|_| "fetch")?;
+    if out.status.code() == Some(63) {
+        return Err("oversized");
+    }
     if written.is_err() || !out.status.success() {
         return Err("fetch");
     }

@@ -86,7 +86,7 @@ declare global {
       list: () => Promise<{ sources: Source[] }>;
       read: (name: string) => Promise<Data>;
       save: (name: string, url: string) => Promise<Source>;
-      refresh: (name: string) => Promise<Source>;
+      refresh: (name: string) => Promise<Source & { error?: string }>;
       remove: (name: string) => Promise<{ removed: boolean }>;
     };
     podkopPreview?: (url: string) => Promise<Data>;
@@ -210,7 +210,7 @@ function App() {
   }, []);
   const [count, sourceCount] = useState(0);
   const [saved, setSaved] = useState<Source[]>([]);
-  const [sourceError, setSourceError] = useState(false);
+  const [sourceError, setSourceError] = useState<boolean | string>(false);
   const api = window.hubSources;
   async function manage(action?: "save" | "remove", name = "", url = "") {
     if (!api) return;
@@ -269,6 +269,10 @@ function App() {
       const previous =
         catalog[sourceName] ?? (await api.read(sourceName)).nodes;
       const item = await api.refresh(sourceName);
+      if (item?.error) {
+        setSourceError(item.error);
+        return;
+      }
       if (!item?.count || !item.name) throw Error();
       setSaved(sources.map((s) => (s.name === item.name ? item : s)));
       await importFeed(item, true, false, previous);
@@ -896,12 +900,42 @@ function App() {
             ),
           )}
         </nav>
-        {page === 0 && sourceError && (
+        {page <= 1 && sourceError && (
           <aside role="alert">
-            {t(
-              "Не удалось обработать источник. Проверьте формат ключей и доступность подписки.",
-              "Source operation failed. Check key format and feed availability.",
-            )}
+            {sourceError === "oversized"
+              ? t("Подписка превышает 8 МиБ.", "Subscription exceeds 8 MiB.")
+              : sourceError === "loss"
+                ? t(
+                    "Слишком много серверов исчезло или нет совместимых узлов.",
+                    "Too many entries disappeared or no compatible nodes remain.",
+                  )
+                : sourceError === "dns"
+                  ? t(
+                      "DNS не разрешил адрес подписки.",
+                      "Subscription DNS lookup failed.",
+                    )
+                  : sourceError === "fetch"
+                    ? t(
+                        "Провайдер не вернул подписку. Проверьте доступность и срок действия ссылки.",
+                        "Could not download the subscription. Check connectivity and link expiry.",
+                      )
+                    : typeof sourceError === "string"
+                      ? t(
+                          "Не удалось обновить подписку.",
+                          "Subscription refresh failed.",
+                        ) +
+                        " (" +
+                        sourceError +
+                        ")"
+                      : t(
+                          "Проверьте доступ к источнику и формат ключей.",
+                          "Check source access and key format.",
+                        )}
+            {typeof sourceError === "string" &&
+              t(
+                " Предыдущий каталог сохранён.",
+                " Previous catalog preserved.",
+              )}
           </aside>
         )}
         {page === 0 && append && (
@@ -1295,14 +1329,6 @@ function App() {
             <h2>{tabs[page]}</h2>
             {page === 1 ? (
               <>
-                {sourceError && (
-                  <aside role="alert">
-                    {t(
-                      "Операция не выполнена. Проверьте права, имя и доступность подписки.",
-                      "Operation failed. Check permissions, name and feed availability.",
-                    )}
-                  </aside>
-                )}
                 {blocks}
                 {!api &&
                   options("source").map((s) => (

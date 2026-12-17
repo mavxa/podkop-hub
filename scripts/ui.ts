@@ -70,7 +70,8 @@ try {
             const skipped = batch.filter((id) => id === "2");
             return { accepted: batch.length - skipped.length, skipped };
           },
-          refresh: async () => (++calls === 1 ? source : { error: "offline" }),
+          refresh: async () =>
+            ++calls === 1 ? source : { error: "oversized" },
           read: async (name: string) =>
             name === "@manual"
               ? {
@@ -122,7 +123,7 @@ try {
     await page.keyboard.press("Escape");
     page.once("dialog", (d) => d.accept());
     await update.click();
-    await page.getByRole("alert").waitFor();
+    await page.getByText(/превышает 8 МиБ/).waitFor();
     assert.equal(await switches.count(), 153);
     page.once("dialog", (d) => d.accept());
     await page.getByText("Ко всем серверам", { exact: true }).click();
