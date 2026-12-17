@@ -148,11 +148,17 @@ try {
             transport: "tcp",
             reason: null,
           })),
+          selector: "main-urltest-out",
           active: "0",
           revision: "test",
           section: "main",
         }),
         hubSelector: {
+          apply: async (name: string, ids: string, revision: string) => {
+            if (name !== "@disable" || ids !== "1,2" || revision !== "test")
+              throw Error();
+            return { token: "test", seconds: 90 };
+          },
           batch: async (ids: string, revision: string) => {
             if (revision !== "test" || ids.split(",").length > 6) throw Error();
             await new Promise((resolve) => setTimeout(resolve, 300));
@@ -180,6 +186,13 @@ try {
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     );
+    for (const id of [1, 2])
+      await page
+        .getByRole("switch", { name: "URLTest Probe " + id, exact: true })
+        .click();
+    await page.locator("footer .primary").click();
+    await page.getByRole("button", { name: "Отключить · 2" }).click();
+    await page.locator(".trial").waitFor();
     await page.close();
     console.log(width, "ok");
   }

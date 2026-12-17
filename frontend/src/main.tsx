@@ -553,8 +553,8 @@ function App() {
         const res =
           action === "apply"
             ? await selector.apply(
-                append,
-                added.map((n) => n.id).join(","),
+                disabling ? "@disable" : append,
+                (disabling ? removed : added).map((n) => n.id).join(","),
                 data.revision,
               )
             : await selector.start(id, data.revision);
@@ -627,6 +627,7 @@ function App() {
   const active = data.nodes.find((n) => n.id === data.active);
   const selected = rows.find((n) => n.id === manual);
   const diff = added.length + removed.length;
+  const disabling = runtime && removed.length > 0;
   const delay = (n: NodeRow) =>
     n.ms == null
       ? "—"
@@ -887,7 +888,7 @@ function App() {
               <button
                 type="button"
                 key={tabs[i]}
-                disabled={busy}
+                disabled={busy || disabling}
                 aria-current={page === i ? "page" : undefined}
                 onClick={() => {
                   go(i);
@@ -1039,6 +1040,7 @@ function App() {
                     type="button"
                     disabled={
                       !!append ||
+                      disabling ||
                       (runtime && (!active || busy || !!trial || automatic))
                     }
                     aria-pressed={automatic}
@@ -1050,6 +1052,7 @@ function App() {
                     type="button"
                     disabled={
                       !!append ||
+                      disabling ||
                       !group.length ||
                       (runtime && (!active || busy || !!trial))
                     }
@@ -1063,7 +1066,23 @@ function App() {
                 </div>
               </div>
             </section>
-            {!append && blocks}
+            {!append && !disabling && blocks}
+            {runtime && !automatic && (
+              <aside>
+                {t(
+                  "Чтобы отключить узлы URLTest, сначала выберите «Авто».",
+                  "Switch to Auto before disabling URLTest nodes.",
+                )}
+              </aside>
+            )}
+            {disabling && (
+              <aside>
+                {t(
+                  "Снимите отметки у ненужных серверов и откройте предпросмотр. Ключи останутся в каталоге.",
+                  "Uncheck servers and open Preview. Keys stay in the catalog.",
+                )}
+              </aside>
+            )}
             <div className="title">
               <h2>
                 {tabs[0]} <small>{filtered.length}</small>
@@ -1099,7 +1118,7 @@ function App() {
                   type="button"
                   className="push primary"
                   onClick={() => pullSource()}
-                  disabled={busy || !!trial}
+                  disabled={busy || !!trial || disabling}
                 >
                   <CloudDownload />
                   {t("Обновить подписку", "Refresh subscription")}
@@ -1119,7 +1138,7 @@ function App() {
                       }
                     : refresh
                 }
-                disabled={busy}
+                disabled={busy || disabling}
                 aria-label={
                   append
                     ? t("Ко всем серверам", "All servers")
@@ -1234,6 +1253,7 @@ function App() {
                     className="name"
                     disabled={
                       !!append ||
+                      disabling ||
                       !enabled(n) ||
                       (runtime && (!active || !!trial || busy))
                     }
@@ -1282,7 +1302,11 @@ function App() {
                       busy ||
                       (!demo &&
                         !imported &&
-                        (old.has(n.id) || !active || !origins.has(n.id))) ||
+                        (!active ||
+                          !origins.has(n.id) ||
+                          (old.has(n.id)
+                            ? !automatic || (enabled(n) && group.length <= 1)
+                            : disabling))) ||
                       !!trial ||
                       (!!append && old.has(n.id)) ||
                       (!!n.reason &&
@@ -1292,7 +1316,7 @@ function App() {
                         ))
                     }
                     onChange={(e) => {
-                      if (!imported && origins.has(n.id)) {
+                      if (!imported && !old.has(n.id) && origins.has(n.id)) {
                         const name = origins.get(n.id)![0];
                         setAppend(name);
                         record(
@@ -1538,7 +1562,7 @@ function App() {
                 )}
               </>
             )}
-            {append && (
+            {(append || disabling) && (
               <>
                 {skipped.length > 0 && (
                   <details>
@@ -1558,23 +1582,39 @@ function App() {
                     ))}
                   </details>
                 )}
-                <p>
-                  {t(
-                    "Задержки маски фрагментации из ссылок finalmask движок не применяет. ",
-                    "The engine ignores fragment mask delays in finalmask links. ",
-                  )}
-                  {t(
-                    "Существующие узлы останутся. Podkop перезапустит соединения. Через 90 секунд (для групп больше 80 узлов — 240 секунд) без подтверждения восстановится предыдущая конфигурация.",
-                    "Existing nodes stay. Podkop will reload connections. Confirm within 90 seconds (240 seconds for groups over 80 nodes) to keep the new configuration.",
-                  )}
-                </p>
+                {disabling ? (
+                  <p>
+                    {t(
+                      "Выбранные серверы будут исключены из URLTest. Подписки и ручные ключи сохранятся. После перезапуска подтвердите связь, иначе изменения откатятся.",
+                      "Selected servers will leave URLTest. Subscriptions and manual keys are kept. Confirm after restart or the change will roll back.",
+                    )}
+                  </p>
+                ) : (
+                  <p>
+                    {t(
+                      "Задержки маски фрагментации из ссылок finalmask движок не применяет. ",
+                      "The engine ignores fragment mask delays in finalmask links. ",
+                    )}
+                    {t(
+                      "Существующие узлы останутся. Podkop перезапустит соединения. Через 90 секунд (для групп больше 80 узлов — 240 секунд) без подтверждения восстановится предыдущая конфигурация.",
+                      "Existing nodes stay. Podkop will reload connections. Confirm within 90 seconds (240 seconds for groups over 80 nodes) to keep the new configuration.",
+                    )}
+                  </p>
+                )}
                 <button
                   type="button"
                   className="primary"
-                  disabled={busy || !!trial || !active || added.length === 0}
+                  disabled={
+                    busy ||
+                    !!trial ||
+                    !active ||
+                    (disabling ? !group.length : added.length === 0)
+                  }
                   onClick={() => switchNode("apply")}
                 >
-                  {t("Применить", "Apply")} +{added.length}
+                  {disabling
+                    ? t("Отключить", "Disable") + " · " + removed.length
+                    : t("Применить", "Apply") + " +" + added.length}
                 </button>
                 {trialError && (
                   <aside role="alert">
@@ -1598,15 +1638,19 @@ function App() {
             {[added, removed].map((list, i) => (
               <details key={i ? "remove" : "add"}>
                 <summary>
-                  {i ? t("Удалить", "Remove") : t("Добавить", "Add")} ·{" "}
-                  {list.length}
+                  {i
+                    ? disabling
+                      ? t("Исключить", "Exclude")
+                      : t("Удалить", "Remove")
+                    : t("Добавить", "Add")}{" "}
+                  · {list.length}
                 </summary>
                 {list.map((n) => (
                   <p key={n.id}>{n.name}</p>
                 ))}
               </details>
             ))}
-            {!append && !(runtime && manual) && (
+            {!append && !disabling && !(runtime && manual) && (
               <p>
                 {t(
                   "Предпросмотр без записи на роутер.",
