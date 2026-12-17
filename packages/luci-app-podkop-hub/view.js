@@ -9,6 +9,7 @@ return view.extend({
       confirmApply: rpc.declare({object: "podkop-hub",method:"confirm_apply",params:["token"],reject:true}),
       revertApply: rpc.declare({object: "podkop-hub",method:"revert_apply",params:["token"],reject:true}),
       start: rpc.declare({object: "podkop-hub",method:"select",params:["id","revision"],reject:true}),
+      batch: rpc.declare({object: "podkop-hub",method:"test_batch",params:["ids","revision"],reject:true}),
       test: rpc.declare({object: "podkop-hub",method:"test_latency",params:["id","revision"],reject:true}),
       confirm: rpc.declare({object: "podkop-hub",method:"confirm",params:["token"],reject:true}),
       rollback: rpc.declare({object: "podkop-hub",method:"rollback",params:["token"],reject:true})
@@ -32,11 +33,11 @@ return view.extend({
     requestAnimationFrame(function() {
       const script = document.createElement('script');
       script.type = 'module';
-      script.src = base + 'hub.js?v=6';
+      script.src = base + 'hub.js?v=7';
       script.onerror = function() { mount.textContent = _('Unable to load Podkop Hub'); };
       mount.appendChild(script);
     });
-    return E('div', {}, [E('link', {rel:'stylesheet', href:base+'hub.css?v=6'}), mount]);
+    return E('div', {}, [E('link', {rel:'stylesheet', href:base+'hub.css?v=7'}), mount]);
   },
   handleSaveApply: null,
   handleSave: null,

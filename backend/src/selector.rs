@@ -108,6 +108,24 @@ pub fn watchdog(token: &str) -> Result<V> {
     }
     Err("rollback")
 }
+fn batch_tags(data: &V, ids: &str) -> Result<Vec<String>> {
+    let ids = ids.split(',').collect::<Vec<_>>();
+    if ids.len() > 6 || ids.contains(&"auto") || ids.contains(&"") {
+        return Err("batch");
+    }
+    ids.into_iter().map(|id| target(data, id)).collect()
+}
+#[test]
+fn bounded_live_targets() {
+    let data = json!({"active":"a","nodes":[{"id":"a"},{"id":"b"}]});
+    assert_eq!(
+        batch_tags(&data, "b,a").unwrap(),
+        ["main-2-out", "main-1-out"]
+    );
+    for bad in ["", "auto", "a,unknown", "a,a,a,a,a,a,a"] {
+        assert!(batch_tags(&data, bad).is_err());
+    }
+}
 pub fn run(method: &str, r: &V) -> Result<V> {
     let _lock = lock()?;
     if crate::apply::pending() {
@@ -129,6 +147,22 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     let data = live()?;
     if r["revision"] != data["revision"] {
         return Err("stale");
+    }
+    if method == "test_batch" {
+        let tags = batch_tags(&data, r["ids"].as_str().ok_or("ids")?)?;
+        let jobs = tags
+            .into_iter()
+            .map(|tag| std::thread::spawn(move || latency(&tag)))
+            .collect::<Vec<_>>();
+        let mut delays = Vec::new();
+        for job in jobs {
+            delays.push(match job.join() {
+                Ok(Ok(ms)) => json!(ms),
+                Ok(Err("timeout")) => json!(-1),
+                _ => V::Null,
+            });
+        }
+        return Ok(json!({"delays":delays}));
     }
     let tag = target(&data, r["id"].as_str().ok_or("id")?)?;
     let delay = latency(&tag)?;
