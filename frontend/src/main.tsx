@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -66,6 +66,10 @@ declare global {
         id: string,
         revision: string,
       ) => Promise<{ token: string; seconds: number }>;
+      batch: (
+        ids: string,
+        revision: string,
+      ) => Promise<{ delays?: (number | null)[]; error?: string }>;
       test: (id: string, revision: string) => Promise<{ ms: number }>;
       confirm: (token: string) => Promise<{ ok: boolean }>;
       rollback: (token: string) => Promise<{ ok: boolean }>;
@@ -121,7 +125,59 @@ function App() {
     [preview, show] = useState(false);
   const [append, setAppend] = useState("");
   const [imported, record] = useState<NodeRow[] | null>(null);
+  const stop = useRef(false);
+  const [scan, setScan] = useState<{
+    done: number;
+    total: number;
+    ok: number;
+    errors: number;
+    running: boolean;
+  } | null>(null);
+  async function pingAll() {
+    if (!selector || !data.revision || busy || trial) return;
+    stop.current = false;
+    loading(true);
+    problem(false);
+    const stats = {
+      done: 0,
+      total: data.nodes.length,
+      ok: 0,
+      errors: 0,
+      running: true,
+    };
+    setScan({ ...stats });
+    try {
+      while (stats.done < stats.total && !stop.current) {
+        const nodes = data.nodes.slice(stats.done, stats.done + 6);
+        const { delays, error } = await selector.batch(
+          nodes.map((n) => n.id).join(","),
+          data.revision,
+        );
+        if (!delays || delays.length !== nodes.length) {
+          problem(error || true);
+          break;
+        }
+        const results = new Map(nodes.map((n, i) => [n.id, delays[i]]));
+        set((prev) => ({
+          ...prev,
+          nodes: prev.nodes.map((n) =>
+            results.has(n.id) ? { ...n, ms: results.get(n.id) } : n,
+          ),
+        }));
+        stats.done += nodes.length;
+        stats.ok += delays.filter((ms) => ms != null && ms > 0).length;
+        stats.errors += delays.filter((ms) => ms == null).length;
+        setScan({ ...stats });
+      }
+    } catch {
+      problem(true);
+    } finally {
+      setScan({ ...stats, running: false });
+      loading(false);
+    }
+  }
   async function refresh() {
+    setScan(null);
     loading(true);
     fail("");
     try {
@@ -209,10 +265,13 @@ function App() {
         go(1);
         return;
       }
-      const item = await api.refresh(name || feeds[0].name);
+      const sourceName = name || feeds[0].name;
+      const previous =
+        catalog[sourceName] ?? (await api.read(sourceName)).nodes;
+      const item = await api.refresh(sourceName);
       if (!item?.count || !item.name) throw Error();
       setSaved(sources.map((s) => (s.name === item.name ? item : s)));
-      await importFeed(item, true, false, true);
+      await importFeed(item, true, false, previous);
     } catch {
       setSourceError(true);
     } finally {
@@ -332,7 +391,7 @@ function App() {
     file: File | string | Source,
     replace = false,
     all = false,
-    refreshed = false,
+    refreshed?: NodeRow[],
   ) {
     loading(true);
     fail("");
@@ -385,10 +444,19 @@ function App() {
           : "";
       if (replace) {
         edit({});
+        const stale =
+          refreshed?.filter((n) => old.has(n.id) && !merged.has(n.id)).length ??
+          0;
         notify(
-          (refreshed
-            ? t("Подписка обновлена", "Subscription refreshed")
-            : t("Источник", "Source")) +
+          (stale
+            ? t(
+                `В URLTest осталось старых записей этого источника: ${stale}. Проверьте новые через «Добавить все». `,
+                `${stale} old entries from this source remain in URLTest. Check replacements with Add all. `,
+              )
+            : "") +
+            (refreshed
+              ? t("Подписка обновлена", "Subscription refreshed")
+              : t("Источник", "Source")) +
             " · " +
             new Date().toLocaleTimeString(),
         );
@@ -897,7 +965,7 @@ function App() {
           </aside>
         )}
         {progress && <p role="status">{progress}</p>}
-        {busy && (
+        {busy && !scan?.running && (
           <p role="status">
             <LoaderCircle className="animate-spin" />{" "}
             {t("Загрузка…", "Loading…")}
@@ -966,6 +1034,22 @@ function App() {
               <h2>
                 {tabs[0]} <small>{filtered.length}</small>
               </h2>
+              {runtime && (
+                <button
+                  type="button"
+                  disabled={scan?.running ? false : busy || !!trial || !active}
+                  onClick={() => {
+                    if (scan?.running) stop.current = true;
+                    else void pingAll();
+                  }}
+                >
+                  <Activity />
+                  {scan?.running
+                    ? t("Остановить", "Stop")
+                    : t("Проверить все", "Test all")}{" "}
+                  · {data.nodes.length}
+                </button>
+              )}
               {append && (
                 <button
                   type="button"
@@ -1018,6 +1102,49 @@ function App() {
                 )}
               </button>
             </div>
+            {runtime && scan && (
+              <div className="scan" role="status">
+                <progress
+                  max={scan.total}
+                  value={scan.done}
+                  aria-label="URLTest"
+                />
+                <span>
+                  {scan.running
+                    ? "URLTest"
+                    : scan.done === scan.total
+                      ? t("Готово", "Done")
+                      : t("Прервано", "Interrupted")}{" "}
+                  · {scan.done}/{scan.total}
+                </span>
+                <b>
+                  {t("Ответили", "Online")} · {scan.ok}
+                </b>
+                <span>
+                  {t("Таймаут", "Timeout")} ·{" "}
+                  {scan.done - scan.ok - scan.errors}
+                </span>
+                {scan.errors > 0 && (
+                  <span>
+                    {t("Ошибки", "Errors")} · {scan.errors}
+                  </span>
+                )}
+                {rows.length > scan.total && (
+                  <span>
+                    {t("Вне URLTest", "Outside URLTest")} ·{" "}
+                    {rows.length - scan.total}
+                  </span>
+                )}
+                {!scan.running && !scan.ok && scan.done === scan.total && (
+                  <span>
+                    {t(
+                      "Нет ответов. Проверьте интернет и обновите подписку.",
+                      "No replies. Check your connection and refresh the subscription.",
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="filters">
               <div className="search">
                 <Search />

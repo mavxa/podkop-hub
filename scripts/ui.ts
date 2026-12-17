@@ -136,6 +136,49 @@ try {
       .getByRole("button", { name: "Добавить все", exact: true })
       .click();
     await page.getByText("Применить +151").waitFor();
+    await page.addInitScript(() => {
+      Object.assign(window, {
+        podkopRead: async () => ({
+          nodes: Array.from({ length: 8 }, (_, i) => ({
+            id: String(i),
+            name: "Probe " + i,
+            region: "DE",
+            protocol: "VLESS",
+            transport: "tcp",
+            reason: null,
+          })),
+          active: "0",
+          revision: "test",
+          section: "main",
+        }),
+        hubSelector: {
+          batch: async (ids: string, revision: string) => {
+            if (revision !== "test" || ids.split(",").length > 6) throw Error();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            return {
+              delays: ids
+                .split(",")
+                .map((id) => (id === "1" ? -1 : id === "2" ? null : 42)),
+            };
+          },
+        },
+      });
+    });
+    await page.reload();
+    const check = page.getByRole("button", { name: /Проверить все/ });
+    await check.click();
+    await page.getByRole("button", { name: /Остановить/ }).click();
+    await page.getByText("Прервано · 6/8").waitFor();
+    await check.click();
+    await page.getByText("Готово · 8/8").waitFor();
+    await page.getByText("Ответили · 6").waitFor();
+    await page.getByText("Таймаут · 1").waitFor();
+    await page.getByText("Ошибки · 1").waitFor();
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
     await page.close();
     console.log(width, "ok");
   }
