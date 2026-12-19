@@ -111,7 +111,7 @@ fn validated() -> HashSet<String> {
         .map(str::to_owned)
         .collect()
 }
-fn rewrite(raw: &str, links: &[String], remove: &HashSet<usize>) -> Result<String> {
+fn rewrite(raw: &str, links: &[String], remove: &HashSet<usize>, updates: &V) -> Result<String> {
     let mut index = 0;
     let mut filtered = String::new();
     let mut active = false;
@@ -131,6 +131,12 @@ fn rewrite(raw: &str, links: &[String], remove: &HashSet<usize>) -> Result<Strin
                 .take(2)
                 .eq(["list", "urltest_proxy_links"])
         {
+            if let Some(link) = updates[index.to_string()].as_str() {
+                filtered.push_str(&format!("\tlist urltest_proxy_links '{link}'\n"));
+                last = filtered.len();
+                index += 1;
+                continue;
+            }
             let skip = remove.contains(&index);
             index += 1;
             if skip {
@@ -306,6 +312,17 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     }
     let mut remove = HashSet::new();
     let name = r["name"].as_str().ok_or("name")?;
+    let mut updates = json!({});
+    let mut expected = existing.iter().map(|n| n["id"].clone()).collect::<Vec<_>>();
+    let sync = name.strip_prefix("@sync:");
+    let pairs = if let Some(source) = sync {
+        if data["selector"] != "main-urltest-out" || checking {
+            return Err("automatic required");
+        }
+        sources::run("read_source", &json!({"name":source}))?["pairs"].take()
+    } else {
+        V::Null
+    };
     let profiles = if method == "apply" && name == "@disable" {
         if data["selector"] != "main-urltest-out" {
             return Err("automatic required");
@@ -320,7 +337,7 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         }
         Vec::new()
     } else {
-        profiles(&sources::stored(name)?)?
+        profiles(&sources::stored(sync.unwrap_or(name))?)?
     };
     let mut links = Vec::new();
     let mut cache = validated();
@@ -366,7 +383,18 @@ pub fn run(method: &str, r: &V) -> Result<V> {
             row["name"].as_str().unwrap_or("Hub"),
             percent_encoding::NON_ALPHANUMERIC,
         );
-        links.push(format!("{raw}#{safe_name}"))
+        let link = format!("{raw}#{safe_name}");
+        if sync.is_some() {
+            let old = pairs[id].as_str().ok_or("changed")?;
+            let index = existing
+                .iter()
+                .position(|n| n["id"] == old)
+                .ok_or("changed")?;
+            expected[index] = json!(id);
+            updates[index.to_string()] = json!(link);
+        } else {
+            links.push(link)
+        }
     }
     if checking && ids.is_empty() {
         save(
@@ -375,15 +403,15 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         )?;
         return Ok(json!({"skipped":skipped,"accepted":links.len()}));
     }
-    if !ids.is_empty() || (links.is_empty() && remove.is_empty()) {
+    if !ids.is_empty() || (links.is_empty() && remove.is_empty() && updates == json!({})) {
         return Err("changed");
     }
-    let candidate = rewrite(&raw, &links, &remove)?;
-    let retained = existing
+    let candidate = rewrite(&raw, &links, &remove, &updates)?;
+    let retained = expected
         .iter()
         .enumerate()
         .filter(|(i, _)| !remove.contains(i))
-        .map(|(_, n)| &n["id"])
+        .map(|(_, n)| n)
         .collect::<Vec<_>>();
     if retained.len() + links.len() > 2000 || candidate.len() > crate::LIMIT as usize {
         return Err("limit");
@@ -450,7 +478,7 @@ pub fn run(method: &str, r: &V) -> Result<V> {
 #[test]
 fn append_preserves_other_sections() {
     let config = "config section 'main'\n list urltest_proxy_links 'first'\nconfig section other\n list urltest_proxy_links 'another'\n";
-    let result = rewrite(config, &["new".into()], &HashSet::new()).unwrap();
+    let result = rewrite(config, &["new".into()], &HashSet::new(), &V::Null).unwrap();
     assert_eq!(
         result,
         config.replace(
@@ -458,16 +486,33 @@ fn append_preserves_other_sections() {
             "\tlist urltest_proxy_links 'new'\nconfig section other"
         )
     );
-    assert!(rewrite("config section other", &["new".into()], &HashSet::new()).is_err());
+    assert!(
+        rewrite(
+            "config section other",
+            &["new".into()],
+            &HashSet::new(),
+            &V::Null
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn disabling_is_scoped_and_keeps_one() {
     let raw = "config section 'main'\n list urltest_proxy_links 'a'\n list urltest_proxy_links 'b'\nconfig section other\n list urltest_proxy_links 'a'\n";
     assert_eq!(
-        rewrite(raw, &[], &HashSet::from([0])).unwrap(),
+        rewrite(raw, &[], &HashSet::from([0]), &V::Null).unwrap(),
         raw.replacen(" list urltest_proxy_links 'a'\n", "", 1)
     );
-    assert!(rewrite(raw, &[], &HashSet::from([0, 1])).is_err());
-    assert!(rewrite(raw, &[], &HashSet::from([2])).is_err());
+    assert!(rewrite(raw, &[], &HashSet::from([0, 1]), &V::Null).is_err());
+    assert!(rewrite(raw, &[], &HashSet::from([2]), &V::Null).is_err());
+}
+
+#[test]
+fn sync_retains_custom_lines_in_place() {
+    let raw = "config section 'main'\n list urltest_proxy_links 'custom'\n\tlist urltest_proxy_links 'old'\n list urltest_proxy_links 'local'\n";
+    assert_eq!(
+        rewrite(raw, &[], &HashSet::new(), &json!({"1":"new"})).unwrap(),
+        raw.replace("'old'", "'new'")
+    );
 }

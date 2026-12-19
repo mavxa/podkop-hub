@@ -127,6 +127,39 @@ pub fn worker(name: &str, job: &str) -> Result<V> {
     fs::rename(tmp, STATUS).map_err(|_| "storage")?;
     Ok(V::Null)
 }
+fn replacements(previous: &V, nodes: &[V], protected: &std::collections::HashSet<String>) -> V {
+    let mut pairs = json!({});
+    let Some(old) = previous.as_object() else {
+        return pairs;
+    };
+    for (id, name) in old {
+        if protected.contains(id)
+            || nodes.iter().any(|n| n["id"] == *id)
+            || old.values().filter(|v| *v == name).count() != 1
+        {
+            continue;
+        }
+        let mut matches = nodes.iter().filter(|n| n["name"] == *name);
+        if let Some(node) = matches.next()
+            && matches.next().is_none()
+            && let Some(new) = node["id"].as_str()
+            && !protected.contains(new)
+            && (node["reason"].is_null() || node["reason"] == "unverified")
+        {
+            pairs[new] = json!(id);
+        }
+    }
+    pairs
+}
+#[test]
+fn sync_only_unique_unshared_nodes() {
+    let old = json!({"1":"DE","2":"Manual","3":"Duplicate","4":"Missing","5":"Disabled"});
+    let nodes = json!([{"id":"a","name":"DE"},{"id":"b","name":"Manual"},{"id":"c","name":"Duplicate"},{"id":"d","name":"Duplicate"},{"id":"e","name":"Disabled","reason":"chain"}]);
+    assert_eq!(
+        replacements(&old, nodes.as_array().unwrap(), &["2".to_string()].into()),
+        json!({"a":"1"})
+    );
+}
 pub fn run(method: &str, request: &V) -> Result<V> {
     if method == "refresh_status" {
         let state = read(Path::new(STATUS))?;
@@ -220,7 +253,26 @@ pub fn run(method: &str, request: &V) -> Result<V> {
     }
     let stored = read(&path)?;
     match method {
-        "read_source" => Ok(json!({"nodes":parse(stored["body"].as_str().ok_or("storage")?)?})),
+        "read_source" => {
+            let nodes = parse(stored["body"].as_str().ok_or("storage")?)?;
+            let mut protected = std::collections::HashSet::new();
+            if stored["previous"]
+                .as_object()
+                .is_some_and(|o| !o.is_empty())
+            {
+                let manual = source_path(MANUAL)?;
+                if manual.exists() {
+                    files.push(manual)
+                }
+                for other in files.iter().filter(|p| **p != path) {
+                    let source = read(other)?;
+                    for n in parse(source["body"].as_str().ok_or("storage")?)? {
+                        protected.insert(n["id"].as_str().ok_or("id")?.to_owned());
+                    }
+                }
+            }
+            Ok(json!({"pairs":replacements(&stored["previous"],&nodes,&protected),"nodes":nodes}))
+        }
         "remove_source" => {
             fs::remove_file(path).map_err(|_| "storage")?;
             Ok(json!({"removed":true}))
