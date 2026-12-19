@@ -107,26 +107,12 @@ try {
       exact: true,
     });
     await update.click();
-    await page.getByText("Test 152", { exact: true }).waitFor();
-    assert.equal(await switches.count(), 153);
+    await page.getByText(/Ручные ключи сохранены/).waitFor();
+    assert.equal(await switches.count(), 159);
     assert.equal(await page.locator("input:checked").count(), 1);
-    assert(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= innerWidth,
-      ),
-    );
-    await page
-      .getByRole("button", { name: "Добавить все", exact: true })
-      .click();
-    await page.getByText("Пропущено · 1").waitFor();
-    assert(await page.getByText("Применить +151").isEnabled());
-    await page.keyboard.press("Escape");
-    page.once("dialog", (d) => d.accept());
+    await page.locator(".row").getByText("Custom 6", { exact: true }).waitFor();
     await update.click();
     await page.getByText(/превышает 8 МиБ/).waitFor();
-    assert.equal(await switches.count(), 153);
-    page.once("dialog", (d) => d.accept());
-    await page.getByText("Ко всем серверам", { exact: true }).click();
     assert.equal(await switches.count(), 159);
     const keys = page.locator("summary").filter({ hasText: "Ручные VLESS" });
     await keys.click();
@@ -137,6 +123,7 @@ try {
       .getByRole("button", { name: "Добавить все", exact: true })
       .click();
     await page.getByText("Применить +151").waitFor();
+    await page.getByText("Пропущено · 1").waitFor();
     await page.addInitScript(() => {
       let applied = false;
       let reads = 0;
@@ -205,6 +192,57 @@ try {
     await confirmButton.click({ timeout: 10000 });
     await page.getByText("Изменения подтверждены.").waitFor();
     assert.equal(await page.locator(".row input:checked").count(), 6);
+    await page.addInitScript(() => {
+      let changed = false,
+        applied = false;
+      const node = (id: string) => ({
+        id,
+        name: id === "custom" ? "Persistent" : "Stable",
+        region: "DE",
+        protocol: "VLESS",
+        transport: "tcp",
+        reason: null,
+      });
+      const source = { name: "Primary", updated: 123, count: 1, usage: {} };
+      Object.assign(window, {
+        podkopRead: async () => ({
+          nodes: [node("custom"), node(applied ? "new" : "old")],
+          section: "main",
+          revision: "test",
+          active: "custom",
+          selector: "main-urltest-out",
+        }),
+        hubSelector: {
+          apply: async (name: string, ids: string) => {
+            if (name !== "@sync:Primary" || ids !== "new") throw Error();
+            applied = true;
+            return { token: "test", seconds: 90 };
+          },
+        },
+        hubSources: {
+          list: async () => ({ sources: [source] }),
+          read: async () => ({
+            nodes: [node(changed ? "new" : "old")],
+            pairs: changed ? { new: "old" } : {},
+          }),
+          refresh: async () => {
+            changed = true;
+            return source;
+          },
+          validate: async () => ({ accepted: 1, skipped: [] }),
+        },
+      });
+    });
+    await page.reload();
+    await update.click();
+    await page.getByRole("button", { name: "Заменить ключи · 1" }).click();
+    await page.getByText(/Состав проверен/).waitFor();
+    assert.equal(await page.locator(".row input:checked").count(), 2);
+    assert(
+      await page
+        .getByRole("switch", { name: "URLTest Persistent" })
+        .isChecked(),
+    );
     await page.close();
     console.log(width, "ok");
   }

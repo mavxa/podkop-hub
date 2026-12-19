@@ -32,6 +32,7 @@ type NodeRow = {
   reason: string | null;
 };
 type Data = {
+  pairs?: Record<string, string>;
   nodes: NodeRow[];
   active?: string;
   selector?: string;
@@ -239,6 +240,11 @@ function App() {
       loading(false);
     }
   }
+  const [sync, setSync] = useState<{
+    name: string;
+    nodes: NodeRow[];
+    pairs: Record<string, string>;
+  } | null>(null);
   const [notice, notify] = useState("");
   async function pullSource(name = append) {
     if (!api || busy) return;
@@ -259,27 +265,54 @@ function App() {
     try {
       const { sources } = await api.list();
       if (!sources) throw Error();
-      setSaved(sources);
       const feeds = sources.filter((s) => !s.manual);
       if (!name && feeds.length !== 1) {
+        setSaved(sources);
         go(1);
         return;
       }
       const sourceName = name || feeds[0].name;
       const previous =
         catalog[sourceName] ?? (await api.read(sourceName)).nodes;
+      setProgress(t("Загрузка подписки…", "Downloading subscription…"));
       const item = await api.refresh(sourceName);
       if (item?.error) {
         setSourceError(item.error);
         return;
       }
       if (!item?.count || !item.name) throw Error();
+      const fresh = await api.read(sourceName);
+      if (!fresh.nodes?.length) throw Error();
+      const pairs = fresh.pairs ?? {};
+      const current = new Set(fresh.nodes.map((n) => n.id));
+      const stale = previous.filter(
+        (n) => old.has(n.id) && !current.has(n.id),
+      ).length;
+      const updates = fresh.nodes.filter(
+        (n) => old.has(pairs[n.id]) && !old.has(n.id),
+      );
+      cancel();
+      catalogSet((prev) => ({ ...prev, [sourceName]: fresh.nodes }));
+      go(0);
+      notify(
+        t(
+          `${sourceName} обновлена · ${fresh.nodes.length}. Ручные ключи сохранены.`,
+          `${sourceName} refreshed · ${fresh.nodes.length}. Manual keys kept.`,
+        ) +
+          (stale
+            ? t(
+                ` Старых записей в URLTest: ${stale}.`,
+                ` Older URLTest entries: ${stale}.`,
+              )
+            : ""),
+      );
+      if (updates.length) await prepare(updates, sourceName, pairs);
       setSaved(sources.map((s) => (s.name === item.name ? item : s)));
-      await importFeed(item, true, false, previous);
     } catch {
       setSourceError(true);
     } finally {
       loading(false);
+      setProgress("");
     }
   }
   const manualTitle = t("Ручные VLESS-ключи", "Manual VLESS keys");
@@ -338,7 +371,11 @@ function App() {
       loading(false);
     }
   }
-  async function prepare(list: NodeRow[], name = append) {
+  async function prepare(
+    list: NodeRow[],
+    name = append,
+    pairs?: Record<string, string>,
+  ) {
     if (!api || !name || !data.revision) {
       show(true);
       return;
@@ -376,6 +413,11 @@ function App() {
         candidates.filter((n) => !rejected.has(n.id)).map((n) => n.id),
       );
       skip(list.filter((n) => !old.has(n.id) && !accepted.has(n.id)));
+      if (pairs) {
+        setSync({ name, nodes: list.filter((n) => accepted.has(n.id)), pairs });
+        show(true);
+        return;
+      }
       edit(
         Object.fromEntries(
           list
@@ -395,7 +437,6 @@ function App() {
     file: File | string | Source,
     replace = false,
     all = false,
-    refreshed?: NodeRow[],
   ) {
     loading(true);
     fail("");
@@ -448,22 +489,7 @@ function App() {
           : "";
       if (replace) {
         edit({});
-        const stale =
-          refreshed?.filter((n) => old.has(n.id) && !merged.has(n.id)).length ??
-          0;
-        notify(
-          (stale
-            ? t(
-                `В URLTest осталось старых записей этого источника: ${stale}. Проверьте новые через «Добавить все». `,
-                `${stale} old entries from this source remain in URLTest. Check replacements with Add all. `,
-              )
-            : "") +
-            (refreshed
-              ? t("Подписка обновлена", "Subscription refreshed")
-              : t("Источник", "Source")) +
-            " · " +
-            new Date().toLocaleTimeString(),
-        );
+        notify(t("Источник", "Source"));
       } else notify("");
       problem(false);
       skip([]);
@@ -589,8 +615,10 @@ function App() {
         const res =
           action === "apply"
             ? await selector.apply(
-                disabling ? "@disable" : append,
-                (disabling ? removed : added).map((n) => n.id).join(","),
+                sync ? "@sync:" + sync.name : disabling ? "@disable" : append,
+                (sync?.nodes ?? (disabling ? removed : added))
+                  .map((n) => n.id)
+                  .join(","),
                 data.revision,
               )
             : await selector.start(id, data.revision);
@@ -607,12 +635,20 @@ function App() {
           apply: action === "apply",
           expected:
             action === "apply"
-              ? new Set(
-                  [
-                    ...data.nodes.filter((n) => !disabling || next.has(n.id)),
-                    ...added,
-                  ].map((n) => n.id),
-                )
+              ? sync
+                ? new Set(
+                    data.nodes.map(
+                      (n) =>
+                        sync.nodes.find((row) => sync.pairs[row.id] === n.id)
+                          ?.id ?? n.id,
+                    ),
+                  )
+                : new Set(
+                    [
+                      ...data.nodes.filter((n) => !disabling || next.has(n.id)),
+                      ...added,
+                    ].map((n) => n.id),
+                  )
               : undefined,
         });
         cancel();
@@ -727,6 +763,7 @@ function App() {
     status("");
   }
   function cancel() {
+    setSync(null);
     problem(false);
     edit({});
     select("");
@@ -987,6 +1024,9 @@ function App() {
                 " Previous catalog preserved.",
               )}
           </aside>
+        )}
+        {page === 0 && !append && notice && (
+          <aside role="status">{notice}</aside>
         )}
         {page === 0 && append && (
           <aside>
@@ -1599,13 +1639,19 @@ function App() {
             ref={(el) => {
               if (el && !el.open) el.showModal();
             }}
-            onCancel={() => show(false)}
+            onCancel={() => {
+              setSync(null);
+              show(false);
+            }}
           >
             <button
               type="button"
               className="close"
               aria-label={t("Закрыть", "Close")}
-              onClick={() => show(false)}
+              onClick={() => {
+                setSync(null);
+                show(false);
+              }}
             >
               <X />
             </button>
@@ -1639,7 +1685,7 @@ function App() {
                 )}
               </>
             )}
-            {(append || disabling) && (
+            {(append || disabling || sync) && (
               <>
                 {skipped.length > 0 && (
                   <details>
@@ -1659,7 +1705,29 @@ function App() {
                     ))}
                   </details>
                 )}
-                {disabling ? (
+                {sync ? (
+                  <>
+                    <p>
+                      {t(
+                        "Обновятся только выбранные ранее узлы с уникальным совпадением имени. Остальные подключения сохранятся. После перезапуска подтвердите изменения.",
+                        "Only previously selected nodes with unique matching names will update. Other connections stay. Confirm after restart.",
+                      )}
+                    </p>
+                    {!automatic && (
+                      <p>
+                        {t(
+                          "Сначала переключитесь на Авто.",
+                          "Switch to Auto first.",
+                        )}
+                      </p>
+                    )}
+                    {sync.nodes.map((n) => (
+                      <p key={n.id}>
+                        {n.name} · {n.transport.toUpperCase()}
+                      </p>
+                    ))}
+                  </>
+                ) : disabling ? (
                   <p>
                     {t(
                       "Выбранные серверы будут исключены из URLTest. Подписки и ручные ключи сохранятся. После перезапуска подтвердите связь, иначе изменения откатятся.",
@@ -1685,13 +1753,21 @@ function App() {
                     busy ||
                     !!trial ||
                     !active ||
-                    (disabling ? !group.length : added.length === 0)
+                    (sync
+                      ? !automatic || !sync.nodes.length
+                      : disabling
+                        ? !group.length
+                        : added.length === 0)
                   }
                   onClick={() => switchNode("apply")}
                 >
-                  {disabling
-                    ? t("Отключить", "Disable") + " · " + removed.length
-                    : t("Применить", "Apply") + " +" + added.length}
+                  {sync
+                    ? t("Заменить ключи", "Replace keys") +
+                      " · " +
+                      sync.nodes.length
+                    : disabling
+                      ? t("Отключить", "Disable") + " · " + removed.length
+                      : t("Применить", "Apply") + " +" + added.length}
                 </button>
                 {trialError && (
                   <aside role="alert">
@@ -1712,22 +1788,23 @@ function App() {
                 )}
               </aside>
             )}
-            {[added, removed].map((list, i) => (
-              <details open={disabling && i === 1} key={i ? "remove" : "add"}>
-                <summary>
-                  {i
-                    ? disabling
-                      ? t("Исключить", "Exclude")
-                      : t("Удалить", "Remove")
-                    : t("Добавить", "Add")}{" "}
-                  · {list.length}
-                </summary>
-                {list.map((n) => (
-                  <p key={n.id}>{n.name}</p>
-                ))}
-              </details>
-            ))}
-            {!append && !disabling && !(runtime && manual) && (
+            {!sync &&
+              [added, removed].map((list, i) => (
+                <details open={disabling && i === 1} key={i ? "remove" : "add"}>
+                  <summary>
+                    {i
+                      ? disabling
+                        ? t("Исключить", "Exclude")
+                        : t("Удалить", "Remove")
+                      : t("Добавить", "Add")}{" "}
+                    · {list.length}
+                  </summary>
+                  {list.map((n) => (
+                    <p key={n.id}>{n.name}</p>
+                  ))}
+                </details>
+              ))}
+            {!sync && !append && !disabling && !(runtime && manual) && (
               <p>
                 {t(
                   "Предпросмотр без записи на роутер.",
