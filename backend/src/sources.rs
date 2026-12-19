@@ -91,7 +91,23 @@ fn save(
         .write(true)
         .open(&tmp)
         .map_err(|_| "storage")?;
-    let data = json!({"url":url,"device":device,"body":body,"summary":summary});
+    let mut previous = json!({});
+    if before > 0 && !manual {
+        let old = read(path)?;
+        let rows = parse(old["body"].as_str().ok_or("storage")?)?;
+        let active = crate::live()?;
+        for n in active["nodes"].as_array().ok_or("nodes")? {
+            let id = n["id"].as_str().ok_or("id")?;
+            if let Some(row) = rows.iter().find(|r| r["id"] == id) {
+                if rows.iter().filter(|r| r["name"] == row["name"]).count() == 1 {
+                    previous[id] = row["name"].clone();
+                }
+            } else if old["previous"][id].is_string() {
+                previous[id] = old["previous"][id].clone();
+            }
+        }
+    }
+    let data = json!({"url":url,"device":device,"body":body,"summary":summary,"previous":previous});
     let result = file
         .write_all(data.to_string().as_bytes())
         .and_then(|_| file.sync_all())
@@ -102,7 +118,23 @@ fn save(
     }
     Ok(summary)
 }
+const STATUS: &str = "/var/run/podkop-hub-refresh.json";
+pub fn worker(name: &str, job: &str) -> Result<V> {
+    let result =
+        run("refresh_source", &json!({"name":name})).unwrap_or_else(|e| json!({"error":e}));
+    let tmp = format!("{STATUS}.new");
+    fs::write(&tmp, json!({"job":job,"result":result}).to_string()).map_err(|_| "storage")?;
+    fs::rename(tmp, STATUS).map_err(|_| "storage")?;
+    Ok(V::Null)
+}
 pub fn run(method: &str, request: &V) -> Result<V> {
+    if method == "refresh_status" {
+        let state = read(Path::new(STATUS))?;
+        if state["job"] != request["job"] {
+            return Err("expired");
+        }
+        return Ok(state);
+    }
     let dir = Path::new(ROOT);
     if !dir.exists() {
         if method == "list_sources" {
@@ -160,6 +192,24 @@ pub fn run(method: &str, request: &V) -> Result<V> {
         return Err("manual");
     }
     let path = source_path(name)?;
+    if method == "start_refresh" {
+        use std::process::{Command, Stdio};
+        if !path.is_file() {
+            return Err("missing");
+        }
+        let job = fs::read_to_string("/proc/sys/kernel/random/uuid").map_err(|_| "job")?;
+        let state = json!({"job":job.trim()});
+        fs::write(STATUS, state.to_string()).map_err(|_| "storage")?;
+        drop(lock);
+        let _worker = Command::new("/proc/self/exe")
+            .args(["refresh-worker", name, job.trim()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "worker")?;
+        return Ok(state);
+    }
     if method == "save_source" {
         if path.exists() || files.len() >= 8 {
             return Err("exists or limit");

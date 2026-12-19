@@ -365,13 +365,14 @@ fn run() -> Result<V> {
     match args.first().map(String::as_str) {
         Some("migrate-labels") => return sources::migrate_labels(),
         Some("migrate-obhodiq") => return sources::migrate(),
+        Some("refresh-worker") if args.len() == 3 => return sources::worker(&args[1], &args[2]),
         Some("refresh-all") => return sources::refresh_all(),
         Some("guard") if args.len() == 2 => return apply::recover(Some(&args[1])),
         Some("recover") => return apply::recover(None),
         Some("watchdog") if args.len() == 2 => return selector::watchdog(&args[1]),
         Some("list") => {
             return Ok(
-                json!({"validate_nodes":{"name":"String","ids":"String","revision":"String"},"apply":{"name":"String","ids":"String","revision":"String"},"confirm_apply":{"token":"String"},"revert_apply":{"token":"String"},"list_servers":{},"select":{"id":"String","revision":"String"},"test_batch":{"ids":"String","revision":"String"},"test_latency":{"id":"String","revision":"String"},"confirm":{"token":"String"},"rollback":{"token":"String"},"preview_source":{"url":"String"},"list_sources":{},"add_keys":{"keys":"String"},"remove_key":{"id":"String"},"save_source":{"name":"String","url":"String"},"read_source":{"name":"String"},"refresh_source":{"name":"String"},"remove_source":{"name":"String"}}),
+                json!({"validate_nodes":{"name":"String","ids":"String","revision":"String"},"apply":{"name":"String","ids":"String","revision":"String"},"confirm_apply":{"token":"String"},"revert_apply":{"token":"String"},"list_servers":{},"select":{"id":"String","revision":"String"},"test_batch":{"ids":"String","revision":"String"},"test_latency":{"id":"String","revision":"String"},"confirm":{"token":"String"},"rollback":{"token":"String"},"preview_source":{"url":"String"},"list_sources":{},"add_keys":{"keys":"String"},"remove_key":{"id":"String"},"save_source":{"name":"String","url":"String"},"read_source":{"name":"String"},"start_refresh":{"name":"String"},"refresh_status":{"job":"String"},"refresh_source":{"name":"String"},"remove_source":{"name":"String"}}),
             );
         }
         Some("call") if args.get(1).map(String::as_str) == Some("list_servers") => return live(),

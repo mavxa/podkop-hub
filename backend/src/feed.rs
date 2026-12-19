@@ -69,7 +69,14 @@ pub fn download_as(raw: &str, device: Option<&str>) -> Result<(String, V)> {
             "--noproxy",
             "*",
             "--max-time",
-            "12",
+            if std::env::args()
+                .nth(1)
+                .is_some_and(|s| matches!(s.as_str(), "refresh-worker" | "refresh-all"))
+            {
+                "60"
+            } else {
+                "12"
+            },
             "--connect-timeout",
             "5",
             "--max-filesize",
