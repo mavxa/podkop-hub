@@ -1,5 +1,13 @@
 #!/bin/sh /etc/rc.common
 START=94
+USE_PROCD=1
 boot() {
     /usr/libexec/rpcd/podkop-hub recover >/dev/null
+    start
+}
+start_service() {
+    procd_open_instance
+    procd_set_param command /bin/sh -c 'while :; do sleep 900; /usr/libexec/rpcd/podkop-hub refresh-due >/dev/null; done'
+    procd_set_param respawn
+    procd_close_instance
 }

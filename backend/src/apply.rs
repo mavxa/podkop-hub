@@ -1,4 +1,4 @@
-use crate::{Result, V, json, live, profiles, selector, sources};
+use crate::{Result, V, json, live, selector, sources};
 use std::{
     collections::HashSet,
     fs::{self, OpenOptions},
@@ -341,7 +341,7 @@ pub fn run(method: &str, r: &V) -> Result<V> {
         }
         Vec::new()
     } else {
-        profiles(&sources::stored(sync.unwrap_or(name))?)?
+        sources::candidates(sync.unwrap_or(name))?
     };
     let mut links = Vec::new();
     let mut cache = validated();
@@ -353,6 +353,10 @@ pub fn run(method: &str, r: &V) -> Result<V> {
     for (row, u) in profiles {
         let id = row["id"].as_str().ok_or("id")?;
         if !ids.remove(id) {
+            continue;
+        }
+        if checking && row["reason"] == "excluded" {
+            skipped.push(id.to_owned());
             continue;
         }
         if existing.iter().any(|n| n["id"] == id)

@@ -160,6 +160,108 @@ fn sync_only_unique_unshared_nodes() {
         json!({"a":"1"})
     );
 }
+fn policy(path: &Path) -> Result<V> {
+    let file = path.with_extension("prefs");
+    if file.exists() {
+        read(&file)
+    } else {
+        Ok(json!({"hours":0,"countries":"","exclude":""}))
+    }
+}
+fn checked_policy(r: &V) -> Result<V> {
+    let hours = r["hours"].as_u64().ok_or("interval")?;
+    let countries = r["countries"]
+        .as_str()
+        .ok_or("countries")?
+        .to_ascii_uppercase();
+    let exclude = r["exclude"].as_str().ok_or("exclude")?;
+    if !matches!(hours, 0 | 1 | 3 | 6 | 12 | 24)
+        || countries.len() > 512
+        || exclude.len() > 2048
+        || countries
+            .split(',')
+            .map(str::trim)
+            .any(|s| !s.is_empty() && (s.len() != 2 || !s.bytes().all(|b| b.is_ascii_uppercase())))
+    {
+        return Err("policy");
+    }
+    Ok(json!({"hours":hours,"countries":countries,"exclude":exclude}))
+}
+fn filter(row: &mut V, p: &V) {
+    let name = row["name"].as_str().unwrap_or("").to_lowercase();
+    if p["countries"]
+        .as_str()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .any(|s| !s.is_empty() && row["region"] == s)
+        || p["exclude"]
+            .as_str()
+            .unwrap_or("")
+            .split([',', '\n'])
+            .map(str::trim)
+            .any(|s| !s.is_empty() && name.contains(&s.to_lowercase()))
+    {
+        row["reason"] = json!("excluded");
+        row["enabled"] = json!(false);
+    }
+}
+pub fn candidates(name: &str) -> Result<Vec<(V, url::Url)>> {
+    let p = policy(&source_path(name)?)?;
+    let mut nodes = crate::profiles(&stored(name)?)?;
+    for (row, _) in &mut nodes {
+        filter(row, &p)
+    }
+    Ok(nodes)
+}
+fn status_path(name: &str) -> String {
+    format!(
+        "/var/run/podkop-hub-{}.status",
+        crate::digest(name.as_bytes())
+    )
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn due(s: &V, t: u64) -> bool {
+    let h = s["policy"]["hours"].as_u64().unwrap_or(0);
+    let last = s["status"]["checked"]
+        .as_u64()
+        .unwrap_or(0)
+        .max(s["updated"].as_u64().unwrap_or(0));
+    h > 0
+        && (t < last
+            || t - last
+                >= if s["status"]["error"].is_string() {
+                    900
+                } else {
+                    h * 3600
+                })
+}
+#[test]
+fn scheduled_and_excluded() {
+    let p = checked_policy(&json!({"hours":6,"countries":"ru, CN","exclude":" LTE ,через РФ"}))
+        .unwrap();
+    let s = json!({"policy":p,"updated":100});
+    assert!(!due(&s, 21699));
+    assert!(due(&s, 21700));
+    assert!(!due(&json!({}), 99999));
+    for mut n in [
+        json!({"region":"RU"}),
+        json!({"name":"Германия ЧЕРЕЗ рф"}),
+        json!({"name":"lte abc"}),
+    ] {
+        filter(&mut n, &p);
+        assert_eq!(n["reason"], "excluded");
+    }
+    let mut n = json!({"region":"DE","name":"DE"});
+    filter(&mut n, &p);
+    assert!(n["reason"].is_null());
+    assert!(checked_policy(&json!({"hours":2,"countries":"","exclude":""})).is_err());
+}
 pub fn run(method: &str, request: &V) -> Result<V> {
     if method == "refresh_status" {
         let state = read(Path::new(STATUS))?;
@@ -194,7 +296,15 @@ pub fn run(method: &str, request: &V) -> Result<V> {
         }
         let mut list = Vec::new();
         for path in files {
-            list.push(read(&path)?["summary"].take())
+            let mut item = read(&path)?["summary"].take();
+            if item["manual"] != true {
+                item["policy"] = policy(&path)?;
+                item["status"] = read(Path::new(&status_path(
+                    item["name"].as_str().ok_or("name")?,
+                )))
+                .unwrap_or(V::Null);
+            }
+            list.push(item)
         }
         return Ok(json!({"sources":list}));
     }
@@ -225,6 +335,25 @@ pub fn run(method: &str, request: &V) -> Result<V> {
         return Err("manual");
     }
     let path = source_path(name)?;
+    if method == "set_policy" {
+        if !path.is_file() {
+            return Err("missing");
+        }
+        let value = checked_policy(request)?;
+        let tmp = path.with_extension("prefs.tmp");
+        let mut file = OpenOptions::new()
+            .mode(0o600)
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .map_err(|_| "storage")?;
+        file.write_all(value.to_string().as_bytes())
+            .and_then(|_| file.sync_all())
+            .and_then(|_| fs::rename(tmp, path.with_extension("prefs")))
+            .map_err(|_| "storage")?;
+        return Ok(value);
+    }
     if method == "start_refresh" {
         use std::process::{Command, Stdio};
         if !path.is_file() {
@@ -254,7 +383,11 @@ pub fn run(method: &str, request: &V) -> Result<V> {
     let stored = read(&path)?;
     match method {
         "read_source" => {
-            let nodes = parse(stored["body"].as_str().ok_or("storage")?)?;
+            let mut nodes = parse(stored["body"].as_str().ok_or("storage")?)?;
+            let prefs = policy(&path)?;
+            for node in &mut nodes {
+                filter(node, &prefs)
+            }
             let mut protected = std::collections::HashSet::new();
             if stored["previous"]
                 .as_object()
@@ -274,6 +407,8 @@ pub fn run(method: &str, request: &V) -> Result<V> {
             Ok(json!({"pairs":replacements(&stored["previous"],&nodes,&protected),"nodes":nodes}))
         }
         "remove_source" => {
+            let _ = fs::remove_file(path.with_extension("prefs"));
+            let _ = fs::remove_file(status_path(name));
             fs::remove_file(path).map_err(|_| "storage")?;
             Ok(json!({"removed":true}))
         }
@@ -281,11 +416,26 @@ pub fn run(method: &str, request: &V) -> Result<V> {
             let url = stored["url"].as_str().ok_or("storage")?;
             let before = stored["summary"]["count"].as_u64().ok_or("storage")? as usize;
             let device = stored["device"].as_str();
-            let (body, usage) = feed::download_as(url, device)?;
-            if stored["body"] == body && stored["summary"]["usage"] == usage {
-                return Ok(stored["summary"].clone());
-            }
-            save(&path, url, &body, usage, before, device)
+            let downloading = File::open(&path).map_err(|_| "storage")?;
+            downloading.try_lock().map_err(|_| "busy")?;
+            drop(lock);
+            let result = (|| {
+                let (body, usage) = feed::download_as(url, device)?;
+                let lock = File::open(dir).map_err(|_| "storage")?;
+                lock.try_lock().map_err(|_| "busy")?;
+                if read(&path)? != stored {
+                    return Err("changed");
+                }
+                if stored["body"] == body && stored["summary"]["usage"] == usage {
+                    return Ok(stored["summary"].clone());
+                }
+                save(&path, url, &body, usage, before, device)
+            })();
+            let _ = fs::write(
+                status_path(name),
+                json!({"checked":now(),"error":result.as_ref().err()}).to_string(),
+            );
+            result
         }
         _ => Err("method"),
     }
@@ -317,7 +467,7 @@ pub fn stored(name: &str) -> Result<String> {
     Ok(v["body"].as_str().ok_or("storage")?.to_owned())
 }
 
-pub fn refresh_all() -> Result<V> {
+pub fn refresh_all(scheduled: bool) -> Result<V> {
     let job = OpenOptions::new()
         .mode(0o600)
         .create(true)
@@ -330,7 +480,7 @@ pub fn refresh_all() -> Result<V> {
     let mut updated = 0;
     let mut failed = 0;
     for source in list["sources"].as_array().ok_or("list")? {
-        if source["manual"] == true {
+        if source["manual"] == true || (scheduled && !due(source, now())) {
             continue;
         }
         if run("refresh_source", source).is_ok() {

@@ -17,6 +17,7 @@ return view.extend({
     const startRefresh = rpc.declare({object:"podkop-hub",method:"start_refresh",params:["name"],reject:true});
     const refreshStatus = rpc.declare({object:"podkop-hub",method:"refresh_status",params:["job"],reject:true});
     window.hubSources = {
+      policy: rpc.declare({object:"podkop-hub",method:"set_policy",params:["name","hours","countries","exclude"],reject:true}),
       addKeys: rpc.declare({object: "podkop-hub",method:"add_keys",params:["keys"],reject:true}),
       removeKey: rpc.declare({object: "podkop-hub",method:"remove_key",params:["id"],reject:true}),
       validate: rpc.declare({object: "podkop-hub",method:"validate_nodes",params:["name","ids","revision"],reject:true}),
@@ -44,11 +45,11 @@ return view.extend({
     requestAnimationFrame(function() {
       const script = document.createElement('script');
       script.type = 'module';
-      script.src = base + 'hub.js?v=10';
+      script.src = base + 'hub.js?v=11';
       script.onerror = function() { mount.textContent = _('Unable to load Podkop Hub'); };
       mount.appendChild(script);
     });
-    return E('div', {}, [E('link', {rel:'stylesheet', href:base+'hub.css?v=10'}), mount]);
+    return E('div', {}, [E('link', {rel:'stylesheet', href:base+'hub.css?v=11'}), mount]);
   },
   handleSaveApply: null,
   handleSave: null,

@@ -69,10 +69,9 @@ pub fn download_as(raw: &str, device: Option<&str>) -> Result<(String, V)> {
             "--noproxy",
             "*",
             "--max-time",
-            if std::env::args()
-                .nth(1)
-                .is_some_and(|s| matches!(s.as_str(), "refresh-worker" | "refresh-all"))
-            {
+            if std::env::args().nth(1).is_some_and(|s| {
+                matches!(s.as_str(), "refresh-worker" | "refresh-all" | "refresh-due")
+            }) {
                 "60"
             } else {
                 "12"
