@@ -66,6 +66,14 @@ fn node(mut u: Url, name: &str) -> Result<V> {
         .map(String::as_str)
         .unwrap_or("tcp")
         .to_lowercase();
+    let hy2 = matches!(u.scheme(), "hy2" | "hysteria2");
+    if hy2 {
+        transport = "quic".into();
+        u.set_scheme("hysteria2").map_err(|_| "scheme")?;
+    }
+    if transport == "raw" {
+        transport = "tcp".into()
+    }
     if transport == "splithttp" {
         transport = "xhttp".into()
     }
@@ -74,15 +82,16 @@ fn node(mut u: Url, name: &str) -> Result<V> {
         params.remove("encryption");
     }
     params.retain(|_, v| !v.is_empty());
-    let reason = if u.scheme() != "vless" {
+    let reason = if !matches!(u.scheme(), "vless" | "trojan" | "hysteria2") {
         Some("protocol")
     } else if u.host_str().is_none()
         || u.port().unwrap_or(0) == 0
-        || uuid::Uuid::parse_str(u.username()).is_err()
+        || u.username().is_empty()
+        || (u.scheme() == "vless" && uuid::Uuid::parse_str(u.username()).is_err())
         || u.password().is_some()
     {
         Some("invalid")
-    } else if !matches!(transport.as_str(), "tcp" | "ws" | "grpc" | "xhttp") {
+    } else if !hy2 && !matches!(transport.as_str(), "tcp" | "ws" | "grpc" | "xhttp") {
         Some("transport")
     } else if params
         .get("security")
@@ -114,24 +123,33 @@ fn node(mut u: Url, name: &str) -> Result<V> {
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     Ok(
-        json!({"id":&id[..24],"name":if name.is_empty(){format!("Node {}",&id[..6])}else{name.clone()},"region":region(&name),"protocol":if u.scheme()=="vless"{"VLESS"}else{"?"},"transport":if matches!(transport.as_str(),"tcp"|"ws"|"grpc"|"xhttp"){transport.as_str()}else{"?"},"reason":reason,"enabled":reason.is_none()}),
+        json!({"id":&id[..24],"name":if name.is_empty(){format!("Node {}",&id[..6])}else{name.clone()},"region":region(&name),"protocol":match u.scheme(){"vless"=>"VLESS","trojan"=>"Trojan","hysteria2"=>"Hysteria2",_=>"?"},"transport":if hy2||matches!(transport.as_str(),"tcp"|"ws"|"grpc"|"xhttp"){transport.as_str()}else{"?"},"reason":reason,"enabled":reason.is_none()}),
     )
 }
 fn xray(item: &V) -> Result<(V, Url)> {
+    let supported = |o: &&V| o["protocol"] == "vless" || o["protocol"] == "trojan";
     let multiple = item["outbounds"]
         .as_array()
-        .is_some_and(|a| a.iter().filter(|o| o["protocol"] == "vless").count() > 1);
+        .is_some_and(|a| a.iter().filter(supported).count() > 1);
     let out = item["outbounds"]
         .as_array()
-        .and_then(|a| a.iter().find(|o| o["protocol"] == "vless"))
+        .and_then(|a| a.iter().find(supported))
         .unwrap_or(item);
-    if out["protocol"] != "vless" {
-        return Err("no VLESS outbound");
+    let trojan = out["protocol"] == "trojan";
+    if out["protocol"] != "vless" && !trojan {
+        return Err("no supported outbound");
     }
-    let server = &out["settings"]["vnext"][0];
+    let servers = &out["settings"][if trojan { "servers" } else { "vnext" }];
+    let server = &servers[0];
+    if trojan && server["password"].as_str().is_none_or(str::is_empty) {
+        return Err("no supported outbound");
+    }
     let user = &server["users"][0];
     let stream = &out["streamSettings"];
-    let net = stream["network"].as_str().unwrap_or("tcp");
+    let net = match stream["network"].as_str() {
+        None | Some("raw") => "tcp",
+        Some(v) => v,
+    };
     let security = stream["security"].as_str().unwrap_or("none");
     let tls = &stream[format!("{security}Settings")];
     let opts = if net == "splithttp" && stream["splithttpSettings"].is_null() {
@@ -139,7 +157,12 @@ fn xray(item: &V) -> Result<(V, Url)> {
     } else {
         &stream[format!("{net}Settings")]
     };
-    let mut u = Url::parse("vless://localhost").unwrap();
+    let mut u = Url::parse(if trojan {
+        "trojan://localhost"
+    } else {
+        "vless://localhost"
+    })
+    .unwrap();
     u.set_host(Some(server["address"].as_str().ok_or("address")?))
         .map_err(|_| "address")?;
     u.set_port(Some(
@@ -149,8 +172,21 @@ fn xray(item: &V) -> Result<(V, Url)> {
             .ok_or("port")?,
     ))
     .map_err(|_| "port")?;
-    u.set_username(user["id"].as_str().ok_or("id")?)
-        .map_err(|_| "id")?;
+    if trojan && (security != "tls" || tls["allowInsecure"] == true) {
+        return Err("no supported outbound");
+    }
+    let password;
+    let username = if trojan {
+        password = percent_encoding::utf8_percent_encode(
+            server["password"].as_str().ok_or("password")?,
+            percent_encoding::NON_ALPHANUMERIC,
+        )
+        .to_string();
+        &password
+    } else {
+        user["id"].as_str().ok_or("id")?
+    };
+    u.set_username(username).map_err(|_| "id")?;
     {
         let mut q = u.query_pairs_mut();
         q.append_pair("type", net).append_pair("security", security);
@@ -201,9 +237,7 @@ fn xray(item: &V) -> Result<(V, Url)> {
         || !out["proxySettings"]["tag"].is_null()
         || !stream["sockopt"]["dialerProxy"].is_null()
         || server["users"].as_array().is_some_and(|a| a.len() > 1)
-        || out["settings"]["vnext"]
-            .as_array()
-            .is_some_and(|a| a.len() > 1)
+        || servers.as_array().is_some_and(|a| a.len() > 1)
     {
         row["reason"] = json!("chain");
         row["enabled"] = json!(false);
@@ -263,7 +297,9 @@ fn profiles(input: &str) -> Result<Vec<(V, Url)>> {
             }
             match xray(item) {
                 Ok(row) => rows.push(row),
-                Err("no VLESS outbound") if value.is_array() && item["outbounds"].is_array() => {
+                Err("no supported outbound")
+                    if value.is_array() && item["outbounds"].is_array() =>
+                {
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -455,6 +491,18 @@ mod tests {
         let vless = json!({"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"example.org","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}]}}]});
         assert_eq!(parse(&json!([other, vless]).to_string()).unwrap().len(), 1);
         assert!(parse(&json!([other]).to_string()).is_err());
+    }
+    #[test]
+    fn extra_protocols() {
+        let t = json!({"protocol":"trojan","settings":{"servers":[{"address":"example.org","port":443,"password":"p@ss#word"}]},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"example.org"}}});
+        let rows = profiles(&t.to_string()).unwrap();
+        assert_eq!(rows[0].0["protocol"], "Trojan");
+        assert_eq!(rows[0].1.username(), "p%40ss%23word");
+        assert!(!rows[0].0.to_string().contains("word"));
+        let hy =
+            parse("hy2://demo@example.org:443#one\nhysteria2://demo@example.org:443#two").unwrap();
+        assert_eq!(hy.len(), 1);
+        assert_eq!(hy[0]["transport"], "quic");
     }
     #[test]
     fn identity() {

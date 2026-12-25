@@ -30,10 +30,10 @@ fn manual_body(old: &str, input: &str, remove: Option<&str>) -> Result<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if !raw.starts_with("vless://") || raw.len() > 16384 || raw.chars().any(char::is_control) {
-            return Err("invalid VLESS");
+        if raw.len() > 16384 || raw.chars().any(char::is_control) {
+            return Err("invalid link");
         }
-        let u = url::Url::parse(raw).map_err(|_| "invalid VLESS")?;
+        let u = url::Url::parse(raw).map_err(|_| "invalid link")?;
         let row = crate::node(u.clone(), u.fragment().unwrap_or(""))?;
         if !row["reason"].is_null() && row["reason"] != "unverified" {
             return Err("unsupported");

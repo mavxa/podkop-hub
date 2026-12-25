@@ -40,7 +40,7 @@ fn no_changes() -> Result<()> {
 }
 fn link(mut u: url::Url) -> Result<String> {
     u.set_fragment(None);
-    if u.scheme() != "vless"
+    if !matches!(u.scheme(), "vless" | "trojan" | "hy2" | "hysteria2")
         || u.as_str().contains(['\'', '"', '\\', '`', '$', '\n', '\r'])
         || u.as_str().len() > 16384
     {
@@ -74,7 +74,11 @@ fn check(raw: &str) -> Result<()> {
         return Err("unsupported");
     }
     let decoded: V = serde_json::from_slice(&out.stdout).map_err(|_| "decode")?;
-    if decoded["type"] != "vless" || decoded["tls"]["insecure"] == true {
+    let scheme = raw.split_once("://").ok_or("link")?.0;
+    if decoded["type"] != if scheme == "hy2" { "hysteria2" } else { scheme }
+        || (scheme != "vless" && decoded["tls"]["enabled"] != true)
+        || decoded["tls"]["insecure"] == true
+    {
         return Err("unsupported");
     }
     let mut check = Command::new("sing-box")
