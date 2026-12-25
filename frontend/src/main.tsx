@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
+  ListFilter,
   ArrowUpDown,
   Check,
   ChevronRight,
@@ -749,6 +750,27 @@ function App() {
     [
       ...new Set(rows.flatMap((n) => n[key].split(", ")).filter(Boolean)),
     ].sort();
+  const excluded = new Set(
+    saved.flatMap((item) =>
+      (catalog[item.name] ?? [])
+        .filter((n) => n.reason === "excluded")
+        .map((n) => n.id),
+    ),
+  );
+  const metrics = [
+    ["on", "URLTest", group.length],
+    [
+      "up",
+      t("Ответили", "Responded"),
+      rows.filter((n) => latency(n) !== Infinity).length,
+    ],
+    ["down", t("Таймауты", "Timeouts"), rows.filter((n) => n.ms === -1).length],
+    [
+      "excluded",
+      t("По правилам", "Rule matches"),
+      rows.filter((n) => excluded.has(n.id)).length,
+    ],
+  ] as const;
   const filtered = rows.filter(
     (n) =>
       (!q || n.name.toLowerCase().includes(q.toLowerCase())) &&
@@ -764,7 +786,9 @@ function App() {
             ? latency(n) !== Infinity
             : state === "down"
               ? n.ms === -1
-              : !!n.reason)),
+              : state === "excluded"
+                ? excluded.has(n.id)
+                : !!n.reason)),
   );
   if (sort)
     filtered.sort((a, b) =>
@@ -833,6 +857,206 @@ function App() {
       </div>
     );
   }
+  const [drafts, setDrafts] = useState<Record<string, Policy>>({});
+  function policyEditor(item: Source) {
+    if (!api?.policy) return null;
+    const save = api.policy;
+    const draft = drafts[item.name] ??
+      item.policy ?? { hours: 0, countries: "", exclude: "" };
+    const update = (patch: Partial<Policy>) =>
+      setDrafts((prev) => ({ ...prev, [item.name]: { ...draft, ...patch } }));
+    const nodes = catalog[item.name] ?? [];
+    const countries = draft.countries
+      .toUpperCase()
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const words = draft.exclude
+      .split(/[,\n]/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const has = (list: string[], v: string) =>
+      list.some((x) => x.toLowerCase() === v.toLowerCase());
+    const toggle = (list: string[], v: string) =>
+      (has(list, v)
+        ? list.filter((x) => x.toLowerCase() !== v.toLowerCase())
+        : [...list, v]
+      ).join(", ");
+    const regions = [
+      ...new Set(
+        [...countries, ...nodes.map((n) => n.region)].filter((x) =>
+          /^[A-Z]{2}$/.test(x),
+        ),
+      ),
+    ].sort();
+    const matches = nodes.filter(
+      (n) =>
+        countries.includes(n.region) ||
+        words.some((w) => n.name.toLowerCase().includes(w.toLowerCase())),
+    );
+    return (
+      <details
+        key={item.name}
+        className="policy"
+        open={page === 5 || undefined}
+      >
+        <summary>
+          {page === 5
+            ? item.name
+            : t("Автообновление и исключения", "Updates and exclusions")}{" "}
+          <small>
+            {item.policy?.hours
+              ? item.policy.hours + t(" ч", " h")
+              : t("Выкл", "Off")}
+          </small>
+        </summary>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+
+            loading(true);
+            setSourceError(false);
+            notify("");
+            try {
+              const value = await save(
+                item.name,
+                draft.hours,
+                draft.countries,
+                draft.exclude,
+              );
+              if (typeof value?.hours !== "number") throw Error();
+              setSaved((prev) =>
+                prev.map((s) =>
+                  s.name === item.name ? { ...s, policy: value } : s,
+                ),
+              );
+              setDrafts((prev) => {
+                const next = { ...prev };
+                delete next[item.name];
+                return next;
+              });
+              notify(t("Настройки сохранены", "Settings saved"));
+            } catch {
+              setSourceError(true);
+            } finally {
+              loading(false);
+            }
+          }}
+        >
+          <label>
+            {t("Обновлять каталог", "Refresh catalog")}
+            <select
+              name="hours"
+              value={draft.hours}
+              onChange={(e) => update({ hours: Number(e.target.value) })}
+            >
+              {[0, 1, 3, 6, 12, 24].map((h) => (
+                <option key={h} value={h}>
+                  {h ? h + t(" ч", " h") : t("Вручную", "Manually")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {t("Исключить страны по коду", "Exclude country codes")}
+            <input
+              name="countries"
+              placeholder="RU, CN"
+              value={draft.countries}
+              onChange={(e) => update({ countries: e.target.value })}
+              pattern="( *[A-Za-z]{2} *)(, *[A-Za-z]{2} *)*"
+            />
+          </label>
+          <div className="chips">
+            {regions.map((code) => (
+              <button
+                type="button"
+                key={code}
+                aria-pressed={countries.includes(code)}
+                onClick={() => update({ countries: toggle(countries, code) })}
+              >
+                {flag(code)} {code}
+              </button>
+            ))}
+          </div>
+          <label>
+            {t(
+              "Исключить по части названия через запятую",
+              "Exclude name fragments, comma separated",
+            )}
+            <textarea
+              name="exclude"
+              placeholder="LTE, Mobile"
+              value={draft.exclude}
+              onChange={(e) => update({ exclude: e.target.value })}
+            />
+          </label>
+          <div className="chips">
+            {[
+              "LTE",
+              "4G",
+              "обход",
+              "мобил",
+              "телефон",
+              "whitelist",
+              "bypass",
+            ].map((word) => (
+              <button
+                key={word}
+                type="button"
+                aria-pressed={has(words, word)}
+                onClick={() => update({ exclude: toggle(words, word) })}
+              >
+                {word}
+              </button>
+            ))}
+          </div>
+          <section className="matches">
+            <b aria-live="polite">
+              {t("Совпадения", "Matches")} · {matches.length} / {nodes.length}
+            </b>
+            {matches.map((n) => (
+              <div key={n.id}>
+                <span>{n.name}</span>
+                <small>
+                  {old.has(n.id) ? "URLTest · " : ""}
+                  {countries.includes(n.region)
+                    ? n.region
+                    : words.find((w) =>
+                        n.name.toLowerCase().includes(w.toLowerCase()),
+                      )}
+                </small>
+              </div>
+            ))}
+          </section>
+          <span>
+            {t(
+              "Обновляется только каталог. Ручные ключи и рабочая группа сохраняются. Изменения маршрутов применяются отдельно.",
+              "Only the catalog updates. Manual keys and the active group stay intact. Apply routing changes separately.",
+            )}
+          </span>
+          {item.status?.checked && (
+            <span>
+              {item.status.error
+                ? t("Ошибка проверки · ", "Check failed · ")
+                : t("Проверено · ", "Checked · ")}
+              {new Date(item.status.checked * 1000).toLocaleString(
+                en ? "en" : "ru",
+              )}{" "}
+              {item.status.error}
+            </span>
+          )}
+          <button
+            type="submit"
+            className="primary"
+            disabled={busy || !drafts[item.name]}
+          >
+            {t("Сохранить настройки", "Save settings")}
+          </button>
+        </form>
+      </details>
+    );
+  }
   const blocks = api && (
     <div className="catalog">
       {[...saved.filter((item) => !item.manual), manualItem].map((item) => (
@@ -842,97 +1066,7 @@ function App() {
             <small>{item.count}</small>
           </summary>
           {!item.manual && page === 1 && sourceInfo(item)}
-          {!item.manual && page === 1 && api.policy && (
-            <details className="policy">
-              <summary>
-                {t("Автообновление и исключения", "Updates and exclusions")}{" "}
-                <small>
-                  {item.policy?.hours
-                    ? item.policy.hours + t(" ч", " h")
-                    : t("Выкл", "Off")}
-                </small>
-              </summary>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const data = new FormData(e.currentTarget);
-                  loading(true);
-                  setSourceError(false);
-                  notify("");
-                  try {
-                    const value = await api.policy(
-                      item.name,
-                      Number(data.get("hours")),
-                      String(data.get("countries")),
-                      String(data.get("exclude")),
-                    );
-                    if (typeof value?.hours !== "number") throw Error();
-                    setSaved((prev) =>
-                      prev.map((s) =>
-                        s.name === item.name ? { ...s, policy: value } : s,
-                      ),
-                    );
-                    notify(t("Настройки сохранены", "Settings saved"));
-                  } catch {
-                    setSourceError(true);
-                  } finally {
-                    loading(false);
-                  }
-                }}
-              >
-                <label>
-                  {t("Обновлять каталог", "Refresh catalog")}
-                  <select name="hours" defaultValue={item.policy?.hours ?? 0}>
-                    {[0, 1, 3, 6, 12, 24].map((h) => (
-                      <option key={h} value={h}>
-                        {h ? h + t(" ч", " h") : t("Вручную", "Manually")}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  {t("Исключить страны по коду", "Exclude country codes")}
-                  <input
-                    name="countries"
-                    placeholder="RU, CN"
-                    defaultValue={item.policy?.countries}
-                    pattern="( *[A-Za-z]{2} *)(, *[A-Za-z]{2} *)*"
-                  />
-                </label>
-                <label>
-                  {t(
-                    "Исключить по части названия через запятую",
-                    "Exclude name fragments, comma separated",
-                  )}
-                  <textarea
-                    name="exclude"
-                    placeholder="LTE, Mobile"
-                    defaultValue={item.policy?.exclude}
-                  />
-                </label>
-                <span>
-                  {t(
-                    "Обновляется только каталог. Ручные ключи и рабочая группа сохраняются. Изменения маршрутов применяются отдельно.",
-                    "Only the catalog updates. Manual keys and the active group stay intact. Apply routing changes separately.",
-                  )}
-                </span>
-                {item.status?.checked && (
-                  <span>
-                    {item.status.error
-                      ? t("Ошибка проверки · ", "Check failed · ")
-                      : t("Проверено · ", "Checked · ")}
-                    {new Date(item.status.checked * 1000).toLocaleString(
-                      en ? "en" : "ru",
-                    )}{" "}
-                    {item.status.error}
-                  </span>
-                )}
-                <button type="submit" className="primary" disabled={busy}>
-                  {t("Сохранить настройки", "Save settings")}
-                </button>
-              </form>
-            </details>
-          )}
+          {!item.manual && page === 1 && policyEditor(item)}
           <div className="actions">
             {item.count > 0 && (
               <button
@@ -1027,6 +1161,7 @@ function App() {
     t("Маршрутизация", "Routing"),
     t("Диагностика", "Diagnostics"),
     t("Настройки", "Settings"),
+    t("Исключения", "Exclusions"),
   ];
   const msg =
     error === "import"
@@ -1081,8 +1216,16 @@ function App() {
           </button>
         </header>
         <nav>
-          {[Server, CloudDownload, Network, Activity, Settings2].map(
-            (Icon, i) => (
+          {[0, 1, ...(api?.policy ? [5] : []), 2, 3, 4].map((i) => {
+            const Icon = [
+              Server,
+              CloudDownload,
+              Network,
+              Activity,
+              Settings2,
+              ListFilter,
+            ][i];
+            return (
               <button
                 type="button"
                 key={tabs[i]}
@@ -1090,14 +1233,14 @@ function App() {
                 aria-current={page === i ? "page" : undefined}
                 onClick={() => {
                   go(i);
-                  if (i === 1) void manage();
+                  if (i === 1 || i === 5) void manage();
                 }}
               >
                 <Icon />
                 {tabs[i]}
               </button>
-            ),
-          )}
+            );
+          })}
         </nav>
         {page <= 1 && sourceError && (
           <aside role="alert">
@@ -1137,9 +1280,7 @@ function App() {
               )}
           </aside>
         )}
-        {page === 0 && !append && notice && (
-          <aside role="status">{notice}</aside>
-        )}
+        {!append && notice && <aside role="status">{notice}</aside>}
         {page === 0 && append && (
           <aside>
             <span role="status">
@@ -1246,7 +1387,12 @@ function App() {
                     : t("Группа Podkop", "Podkop group")}
                 </small>
                 <h1>
-                  {active ? flag(active.region) : <Network />}{" "}
+                  {active ? (
+                    !/^\p{Regional_Indicator}{2}/u.test(active.name) &&
+                    flag(active.region)
+                  ) : (
+                    <Network />
+                  )}{" "}
                   {active?.name ?? data.section}
                 </h1>
                 <span>
@@ -1295,6 +1441,29 @@ function App() {
                 </div>
               </div>
             </section>
+            {!append && !disabling && (
+              <div className="metrics">
+                {metrics.map(([id, label, count]) => (
+                  <button
+                    type="button"
+                    key={id}
+                    aria-pressed={state === id}
+                    onClick={() => {
+                      reset();
+                      status(state === id ? "" : id);
+                    }}
+                  >
+                    <span>{label}</span>
+                    <strong>{count}</strong>
+                    <i
+                      style={{
+                        width: (100 * count) / Math.max(1, rows.length) + "%",
+                      }}
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
             {!append && !disabling && blocks}
             {runtime && !automatic && (
               <aside>
@@ -1455,6 +1624,9 @@ function App() {
                 <option value="on">URLTest</option>
                 <option value="up">{t("Доступны", "Available")}</option>
                 <option value="down">{t("Таймаут", "Timeout")}</option>
+                <option value="excluded">
+                  {t("По правилам", "Rule matches")}
+                </option>
                 <option value="issue">{t("Ограничения", "Limited")}</option>
               </select>
             </div>
@@ -1488,11 +1660,18 @@ function App() {
                     }
                     onClick={() => choose(n.id)}
                   >
-                    <span>{flag(n.region)}</span>
+                    {!/^\p{Regional_Indicator}{2}/u.test(n.name) && (
+                      <span>{flag(n.region)}</span>
+                    )}
                     <b>{n.name}</b>
                     {(manual || data.active) === n.id && <Check />}
                   </button>
-                  <span className="source">{sourceLabel(n.source)}</span>
+                  <span className="source">
+                    {sourceLabel(n.source)}
+                    {excluded.has(n.id) && old.has(n.id) && (
+                      <small> · {t("Под правилом", "Rule match")}</small>
+                    )}
+                  </span>
                   <span className="proto">
                     {n.protocol}{" "}
                     <small>
@@ -1585,7 +1764,23 @@ function App() {
         ) : (
           <section className="panel">
             <h2>{tabs[page]}</h2>
-            {page === 1 ? (
+            {page === 5 ? (
+              <div className="catalog">
+                <p>
+                  {t(
+                    "Правила действуют только на выбранную подписку. Метка URLTest означает, что узел ещё включён.",
+                    "Rules apply only to their source. URLTest marks nodes still in the active group.",
+                  )}
+                </p>
+                {saved.some((x) => !x.manual) ? (
+                  saved.filter((x) => !x.manual).map(policyEditor)
+                ) : (
+                  <button type="button" onClick={() => go(1)}>
+                    {t("Добавить подписку", "Add subscription")}
+                  </button>
+                )}
+              </div>
+            ) : page === 1 ? (
               <>
                 {blocks}
                 {!api &&

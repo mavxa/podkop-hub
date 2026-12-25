@@ -136,16 +136,30 @@ try {
       .waitFor();
     await keys.click();
     await page.locator("summary").filter({ hasText: "Primary" }).click();
-    await page.getByText("Подписки", { exact: true }).click();
+    await page.locator("nav").getByText("Исключения").click();
+    await page.locator(".chips").getByText("LTE", { exact: true }).click();
+    await page.getByText("Совпадения · 1 / 154").waitFor();
+    const lte = page.locator(".chips").getByText("LTE", { exact: true });
+    assert.equal(await lte.getAttribute("aria-pressed"), "true");
+    await lte.click();
+    await page.getByText("Совпадения · 0 / 154").waitFor();
+    await lte.click();
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    await page.locator("nav").getByText("Подписки").click();
     await page
       .locator(".collection > summary")
       .filter({ hasText: "Primary" })
       .click();
     await page.locator(".policy summary").click();
+    assert.equal(await page.locator("[name=exclude]").inputValue(), "LTE");
     await page.locator("[name=hours]").selectOption("6");
     await page.locator("[name=countries]").fill("RU");
     await page.locator("[name=exclude]").fill("LTE");
-    await page.locator(".policy button").press("Enter");
+    await page.locator(".policy button[type=submit]").press("Enter");
     await page.locator(".policy summary small").getByText("6 ч").waitFor();
     await page
       .getByRole("button", { name: "Добавить все", exact: true })

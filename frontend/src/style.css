@@ -621,14 +621,142 @@
     grid-template-columns: minmax(0, 1fr);
   }
   & :is(input, textarea, select) {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 11px;
+    font: inherit;
+    font-size: 16px;
     width: 100%;
     min-width: 0;
   }
   & button {
+    margin: 0;
     justify-self: start;
   }
   & span {
     font-size: 13px;
     line-height: 1.5;
+  }
+}
+#podkop-hub .ph {
+  & .metrics {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin: 14px 0;
+  }
+  & .metrics button {
+    position: relative;
+    overflow: hidden;
+    padding: 15px;
+    justify-content: space-between;
+    background: var(--card);
+    color: var(--muted);
+    gap: 6px;
+  }
+  & .metrics strong {
+    font-size: 21px;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+  }
+  & .metrics button:nth-child(2) strong {
+    color: var(--green);
+  }
+  & .metrics i {
+    position: absolute;
+    height: 3px;
+    bottom: 0;
+    left: 0;
+    background: var(--accent);
+  }
+  & .metrics button:nth-child(2) i {
+    background: var(--green);
+  }
+  & .metrics button:nth-child(3) i {
+    background: #ed9736;
+  }
+  & .metrics button:nth-child(4) i {
+    background: #9665df;
+  }
+  & .metrics [aria-pressed="true"],
+  & .chips [aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--tint);
+    color: var(--accent);
+  }
+  & .catalog > .policy {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--card);
+    margin-bottom: 14px;
+  }
+  & .catalog > .policy summary {
+    padding: 18px;
+    font-weight: 650;
+    overflow-wrap: anywhere;
+  }
+  & .catalog > .policy summary small {
+    float: right;
+    color: var(--accent);
+  }
+  & .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  & .chips button {
+    padding: 6px 11px;
+    border-radius: 20px;
+    min-height: 34px;
+  }
+  & .matches {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: auto;
+    max-height: 240px;
+  }
+  & .matches b,
+  & .matches div {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 14px;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+  & .matches b {
+    position: sticky;
+    top: 0;
+    background: var(--card);
+    color: var(--accent);
+  }
+  & .matches div {
+    border-top: 1px solid var(--line);
+  }
+  & .matches small {
+    color: var(--muted);
+    text-align: right;
+  }
+  & .source small {
+    color: var(--accent);
+  }
+  @container (max-width: 800px) {
+    & .metrics {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px;
+    }
+    & .metrics button {
+      padding: 10px;
+      font-size: 12px;
+    }
+    & .metrics strong {
+      font-size: 17px;
+    }
+    & nav button {
+      flex-shrink: 0;
+    }
   }
 }
