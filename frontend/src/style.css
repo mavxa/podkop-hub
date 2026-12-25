@@ -607,3 +607,28 @@
     color: var(--green);
   }
 }
+#podkop-hub .ph .policy {
+  border-block: 1px solid var(--line);
+  & form,
+  & label {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  & form {
+    padding: 0 18px 16px;
+    gap: 14px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & :is(input, textarea, select) {
+    width: 100%;
+    min-width: 0;
+  }
+  & button {
+    justify-self: start;
+  }
+  & span {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+}

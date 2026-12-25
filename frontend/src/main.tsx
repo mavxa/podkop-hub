@@ -41,7 +41,10 @@ type Data = {
   error?: string;
 };
 const MANUAL = "@manual";
+type Policy = { hours: number; countries: string; exclude: string };
 type Source = {
+  policy?: Policy;
+  status?: { checked: number; error?: string | null };
   manual?: boolean;
   name: string;
   count: number;
@@ -76,6 +79,12 @@ declare global {
       rollback: (token: string) => Promise<{ ok: boolean }>;
     };
     hubSources?: {
+      policy: (
+        name: string,
+        hours: number,
+        countries: string,
+        exclude: string,
+      ) => Promise<Policy>;
       addKeys: (keys: string) => Promise<Source>;
       removeKey: (id: string) => Promise<{ count: number }>;
       validate: (
@@ -307,7 +316,7 @@ function App() {
             : ""),
       );
       if (updates.length) await prepare(updates, sourceName, pairs);
-      setSaved(sources.map((s) => (s.name === item.name ? item : s)));
+      setSaved((await api.list()).sources ?? sources);
     } catch {
       setSourceError(true);
     } finally {
@@ -315,7 +324,7 @@ function App() {
       setProgress("");
     }
   }
-  const manualTitle = t("Ручные VLESS-ключи", "Manual VLESS keys");
+  const manualTitle = t("Ручные ключи", "Manual keys");
   const [progress, setProgress] = useState("");
   const [skipped, skip] = useState<NodeRow[]>([]);
   const [catalog, catalogSet] = useState<Record<string, NodeRow[]>>({});
@@ -686,9 +695,16 @@ function App() {
     for (const item of saved) {
       for (const node of catalog[item.name] ?? []) {
         const names = origins.get(node.id) ?? [];
-        names.push(item.name);
+        let current = combined.get(node.id) ?? { ...node, enabled: false };
+        if (
+          current.reason === "excluded" &&
+          !data.nodes.some((n) => n.id === node.id) &&
+          (!node.reason || node.reason === "unverified")
+        ) {
+          names.unshift(item.name);
+          current = { ...node, enabled: false };
+        } else names.push(item.name);
         origins.set(node.id, names);
-        const current = combined.get(node.id) ?? { ...node, enabled: false };
         combined.set(node.id, { ...current, source: names.join(", ") });
       }
     }
@@ -720,6 +736,7 @@ function App() {
   const latency = (n: NodeRow) => (n.ms != null && n.ms >= 0 ? n.ms : Infinity);
   const reasons: Record<string, string> = {
     chain: t("Цепочка", "Chain"),
+    excluded: t("Исключён", "Excluded"),
     unverified: t("Нужна проверка", "Unverified"),
     extra: "extra JSON",
     reality: "Reality",
@@ -825,6 +842,97 @@ function App() {
             <small>{item.count}</small>
           </summary>
           {!item.manual && page === 1 && sourceInfo(item)}
+          {!item.manual && page === 1 && api.policy && (
+            <details className="policy">
+              <summary>
+                {t("Автообновление и исключения", "Updates and exclusions")}{" "}
+                <small>
+                  {item.policy?.hours
+                    ? item.policy.hours + t(" ч", " h")
+                    : t("Выкл", "Off")}
+                </small>
+              </summary>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const data = new FormData(e.currentTarget);
+                  loading(true);
+                  setSourceError(false);
+                  notify("");
+                  try {
+                    const value = await api.policy(
+                      item.name,
+                      Number(data.get("hours")),
+                      String(data.get("countries")),
+                      String(data.get("exclude")),
+                    );
+                    if (typeof value?.hours !== "number") throw Error();
+                    setSaved((prev) =>
+                      prev.map((s) =>
+                        s.name === item.name ? { ...s, policy: value } : s,
+                      ),
+                    );
+                    notify(t("Настройки сохранены", "Settings saved"));
+                  } catch {
+                    setSourceError(true);
+                  } finally {
+                    loading(false);
+                  }
+                }}
+              >
+                <label>
+                  {t("Обновлять каталог", "Refresh catalog")}
+                  <select name="hours" defaultValue={item.policy?.hours ?? 0}>
+                    {[0, 1, 3, 6, 12, 24].map((h) => (
+                      <option key={h} value={h}>
+                        {h ? h + t(" ч", " h") : t("Вручную", "Manually")}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  {t("Исключить страны по коду", "Exclude country codes")}
+                  <input
+                    name="countries"
+                    placeholder="RU, CN"
+                    defaultValue={item.policy?.countries}
+                    pattern="( *[A-Za-z]{2} *)(, *[A-Za-z]{2} *)*"
+                  />
+                </label>
+                <label>
+                  {t(
+                    "Исключить по части названия через запятую",
+                    "Exclude name fragments, comma separated",
+                  )}
+                  <textarea
+                    name="exclude"
+                    placeholder="LTE, Mobile"
+                    defaultValue={item.policy?.exclude}
+                  />
+                </label>
+                <span>
+                  {t(
+                    "Обновляется только каталог. Ручные ключи и рабочая группа сохраняются. Изменения маршрутов применяются отдельно.",
+                    "Only the catalog updates. Manual keys and the active group stay intact. Apply routing changes separately.",
+                  )}
+                </span>
+                {item.status?.checked && (
+                  <span>
+                    {item.status.error
+                      ? t("Ошибка проверки · ", "Check failed · ")
+                      : t("Проверено · ", "Checked · ")}
+                    {new Date(item.status.checked * 1000).toLocaleString(
+                      en ? "en" : "ru",
+                    )}{" "}
+                    {item.status.error}
+                  </span>
+                )}
+                <button type="submit" className="primary" disabled={busy}>
+                  {t("Сохранить настройки", "Save settings")}
+                </button>
+              </form>
+            </details>
+          )}
           <div className="actions">
             {item.count > 0 && (
               <button
@@ -870,10 +978,10 @@ function App() {
                     autoComplete="off"
                     autoCapitalize="off"
                     spellCheck={false}
-                    aria-label="VLESS"
+                    aria-label="VLESS, Trojan, Hysteria2"
                     placeholder={t(
-                      "vless://… по одному на строку",
-                      "vless://… one per line",
+                      "VLESS, Trojan, Hysteria2 · по одному на строку",
+                      "VLESS, Trojan, Hysteria2 · one per line",
                     )}
                   />
                   <button type="submit" className="primary" disabled={busy}>
@@ -892,7 +1000,11 @@ function App() {
           {(catalog[item.name] ?? []).map((n) => (
             <div key={n.id} className="entry">
               <b>{n.name}</b>
-              <small>{n.transport.toUpperCase()}</small>
+              <small>
+                {n.reason === "excluded"
+                  ? reasons.excluded
+                  : n.transport.toUpperCase()}
+              </small>
               {old.has(n.id) && <Check />}
               {item.manual && (
                 <button
@@ -1382,7 +1494,12 @@ function App() {
                   </button>
                   <span className="source">{sourceLabel(n.source)}</span>
                   <span className="proto">
-                    {n.protocol} <small>{n.transport.toUpperCase()}</small>
+                    {n.protocol}{" "}
+                    <small>
+                      {n.reason === "excluded"
+                        ? reasons.excluded
+                        : n.transport.toUpperCase()}
+                    </small>
                   </span>
                   <span
                     className={

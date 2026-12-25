@@ -57,6 +57,12 @@ try {
           revision: "test",
         }),
         hubSources: {
+          policy: async (
+            _: string,
+            hours: number,
+            countries: string,
+            exclude: string,
+          ) => ({ hours, countries, exclude }),
           list: async () => ({
             sources: [
               source,
@@ -82,9 +88,18 @@ try {
                   })),
                 }
               : {
-                  nodes: Array.from({ length: 153 }, (_, i) =>
-                    i ? { ...node, id: String(i), name: "Test " + i } : node,
-                  ),
+                  nodes: [
+                    {
+                      ...node,
+                      id: "custom6",
+                      name: "LTE",
+                      reason: "excluded",
+                      enabled: false,
+                    },
+                    ...Array.from({ length: 153 }, (_, i) =>
+                      i ? { ...node, id: String(i), name: "Test " + i } : node,
+                    ),
+                  ],
                 },
         },
       });
@@ -114,16 +129,29 @@ try {
     await update.click();
     await page.getByText(/превышает 8 МиБ/).waitFor();
     assert.equal(await switches.count(), 159);
-    const keys = page.locator("summary").filter({ hasText: "Ручные VLESS" });
+    const keys = page.locator("summary").filter({ hasText: "Ручные ключи" });
     await keys.click();
-    await page.getByLabel("VLESS", { exact: true }).waitFor();
+    await page
+      .getByLabel("VLESS, Trojan, Hysteria2", { exact: true })
+      .waitFor();
     await keys.click();
     await page.locator("summary").filter({ hasText: "Primary" }).click();
+    await page.getByText("Подписки", { exact: true }).click();
+    await page
+      .locator(".collection > summary")
+      .filter({ hasText: "Primary" })
+      .click();
+    await page.locator(".policy summary").click();
+    await page.locator("[name=hours]").selectOption("6");
+    await page.locator("[name=countries]").fill("RU");
+    await page.locator("[name=exclude]").fill("LTE");
+    await page.locator(".policy button").press("Enter");
+    await page.locator(".policy summary small").getByText("6 ч").waitFor();
     await page
       .getByRole("button", { name: "Добавить все", exact: true })
       .click();
     await page.getByText("Применить +151").waitFor();
-    await page.getByText("Пропущено · 1").waitFor();
+    await page.getByText("Пропущено · 2").waitFor();
     await page.addInitScript(() => {
       let applied = false;
       let reads = 0;
